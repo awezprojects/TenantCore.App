@@ -1,0 +1,153 @@
+@page "/ipd/birth-certificate-print"
+@layout PrintLayout
+@inject IIpdClinicalApiClient IpdClinicalClient
+@inject IApplicationApiClient AppClient
+@inject IPrescriptionApiClient PrescriptionClient
+@inject ClinicContextService ClinicContext
+@inject AuthStateService AuthState
+@inject IJSRuntime JS
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+
+<PageTitle>Birth certificate - CloudClinic</PageTitle>
+
+@* ipd-clinical-flow (spec §6, D1/D7): clinic-style birth certificate — one page per baby. Each
+   certificate comes from the idempotent "issue" call, so the first print issues the number and
+   every reprint shows the same one. *@
+
+<style>
+    .bc-bg { background:#F1F5F9; min-height:100vh; padding:24px; }
+    .bc-bar { max-width:780px; margin:0 auto 14px; display:flex; gap:10px; }
+    .bc-btn { padding:8px 16px; border-radius:8px; border:none; color:#fff; cursor:pointer; font-size:12px; font-weight:700; }
+    .bc-sheet { background:#fff; max-width:780px; margin:0 auto 18px; padding:34px 44px 44px; border-radius:12px;
+                box-shadow:0 4px 16px rgba(15,23,42,0.08); font-family:'Segoe UI',Arial,sans-serif; color:#0F172A; }
+    .bc-title { text-align:center; font-size:20px; font-weight:800; letter-spacing:.12em; margin:18px 0 6px; }
+    .bc-no { text-align:center; font-size:12px; color:#475569; margin-bottom:26px; }
+    .bc-line { font-size:15px; line-height:2.1; }
+    .bc-fill { font-weight:700; border-bottom:1px dotted #94A3B8; padding:0 6px; }
+    @@media print {
+        .no-print { display:none !important; }
+        .bc-bg { background:#fff !important; padding:0 !important; }
+        .bc-sheet { box-shadow:none !important; border-radius:0 !important; max-width:none !important; margin:0 !important; page-break-after:always; }
+        .bc-sheet:last-child { page-break-after:auto; }
+    }
+</style>
+
+<div class="bc-bg">
+    <div class="bc-bar no-print">
+        <button class="bc-btn" style="background:#EF4444;" @onclick='async () => await JS.InvokeVoidAsync("window.close")'>✕ Close</button>
+        <button class="bc-btn" style="background:#1E3A5F;" @onclick='async () => await JS.InvokeVoidAsync("window.print")' disabled="@(_certificates.Count == 0)">🖨️ Print</button>
+    </div>
+
+    @if (_loading)
+    {
+        <div class="bc-sheet" style="text-align:center;color:#64748B;">Preparing the certificate…</div>
+    }
+    else if (_certificates.Count == 0)
+    {
+        <div class="bc-sheet" style="text-align:center;color:#B91C1C;">@(_error ?? "No certificate could be prepared.")</div>
+    }
+    else
+    {
+        @foreach (var c in _certificates)
+        {
+            <div class="bc-sheet">
+                <ClinicLetterhead Clinic="_clinic" FallbackName="@ClinicContext.SelectedApplicationName" HideOnPrint="@(_config?.HideClinicHeader == true)" />
+                <div class="bc-title">BIRTH CERTIFICATE</div>
+                <div class="bc-no">Certificate No. <b>@c.CertificateNumber</b>@(c.BabyCount > 1 ? $" · Baby {c.BabyOrder} of {c.BabyCount}" : "")</div>
+
+                <div class="bc-line">
+                    This is to certify that Mrs. <span class="bc-fill">@c.MotherName</span>, age <span class="bc-fill">@c.MotherAgeYears</span> years,
+                    delivered a <span class="bc-fill">@SexWord(c.Sex)</span> baby in this hospital.
+                </div>
+                <div class="bc-line">
+                    Baby delivered on <span class="bc-fill">@DateTimeHelper.ToLocalString(c.BirthDateTime, "dd MMMM yyyy")</span>
+                    at <span class="bc-fill">@DateTimeHelper.ToLocalString(c.BirthDateTime, "hh:mm tt")</span>.
+                </div>
+                <div class="bc-line">
+                    Weight of the baby at birth <span class="bc-fill">@c.WeightGrams</span> gm.
+                </div>
+                @* DEF-IPDC-06: the mode of birth was returned by the API but never printed. *@
+                <div class="bc-line">
+                    Mode of delivery <span class="bc-fill">@ModeOfBirthLabels.Label(c.ModeOfBirth)</span>.
+                </div>
+                @if (!string.IsNullOrWhiteSpace(c.MctsNumber))
+                {
+                    <div class="bc-line">MCTS No. <span class="bc-fill">@c.MctsNumber</span></div>
+                }
+
+                <div style="margin-top:18px;font-size:11px;color:#64748B;">Issued @DateTimeHelper.ToLocalString(c.IssuedAt, "dd MMM yyyy")</div>
+
+                <DoctorSignatureBlock DoctorName="@c.DoctorName" Qualification="@c.DoctorQualification"
+                                      Speciality="@c.DoctorSpeciality" RegistrationNumber="@c.DoctorRegistrationNumber" />
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery] public string? Id { get; set; }
+    [SupplyParameterFromQuery] public string? BabyId { get; set; }
+
+    private readonly List<BirthCertificateDto> _certificates = [];
+    private ApplicationResponseDto? _clinic;
+    private PrescriptionConfigDto? _config;
+    private bool _loading = true;
+    private string? _error;
+
+    private static string SexWord(Gender sex) => sex == Gender.Male ? "male" : "female";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        if (!Guid.TryParse(Id, out var id))
+        {
+            _error = "No admission was specified.";
+            _loading = false;
+            StateHasChanged();
+            return;
+        }
+
+        try
+        {
+            await AuthState.InitializeAsync();
+            await ClinicContext.InitializeAsync();
+
+            if (ClinicContext.SelectedApplicationId != Guid.Empty)
+            {
+                var clinic = await AppClient.GetApplicationByIdAsync(ClinicContext.SelectedApplicationId);
+                if (clinic.Success) _clinic = clinic.Data;
+            }
+            var config = await PrescriptionClient.GetPrescriptionConfigAsync();
+            if (config.Success) _config = config.Data;
+
+            // "all" = every baby eligible for a certificate (ticked for printing, not a still birth).
+            IEnumerable<Guid> targets;
+            if (Guid.TryParse(BabyId, out var single))
+            {
+                targets = [single];
+            }
+            else
+            {
+                var babies = await IpdClinicalClient.GetBabiesAsync(id);
+                targets = babies.Success && babies.Data is not null
+                    ? babies.Data.Where(b => b.PrintOnCard && b.ModeOfBirth != ModeOfBirth.StillBirth).OrderBy(b => b.BabyOrder).Select(b => b.Id)
+                    : [];
+                if (!babies.Success) _error = babies.Message;
+            }
+
+            foreach (var babyId in targets)
+            {
+                var issued = await IpdClinicalClient.IssueBirthCertificateAsync(id, babyId);
+                if (issued.Success && issued.Data is not null) _certificates.Add(issued.Data);
+                else _error = issued.Message;
+            }
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+}

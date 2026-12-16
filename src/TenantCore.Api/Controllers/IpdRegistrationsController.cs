@@ -15,6 +15,7 @@ namespace TenantCore.Api.Controllers;
 [Authorize(Policy = AuthPolicies.RequireAuthenticated)]
 public class IpdRegistrationsController(ISender sender) : ClinicControllerBase
 {
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<IpdRegistrationDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetAll(
@@ -24,6 +25,7 @@ public class IpdRegistrationsController(ISender sender) : ClinicControllerBase
         CancellationToken ct = default)
         => Ok(await sender.Send(new GetIpdRegistrationsQuery(GetApplicationId(), page, pageSize, search), ct));
 
+    [Authorize(Policy = AuthPolicies.RequireIpdCareTeam)] // DEF-IPDC-04: the IPD clinical page header (nurses included) reads one admission; the list stays staff-only
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(IpdRegistrationDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -74,6 +76,7 @@ public class IpdRegistrationsController(ISender sender) : ClinicControllerBase
     public async Task<IActionResult> Cancel(Guid id, [FromBody] CancelIpdRegistrationRequest request, CancellationToken ct)
         => Ok(await sender.Send(new CancelIpdRegistrationCommand(id, GetApplicationId(), request.Reason, GetCurrentUserId()), ct));
 
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet("{id:guid}/bed-history")]
     [ProducesResponseType(typeof(IEnumerable<IpdBedTransferHistoryDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetBedHistory(Guid id, CancellationToken ct)

@@ -16,6 +16,7 @@ namespace TenantCore.Api.Controllers;
 [Authorize(Policy = AuthPolicies.RequireAuthenticated)]
 public class OpdRegistrationsController(ISender sender) : ClinicControllerBase
 {
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<OpdRegistrationDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetAll(
@@ -33,6 +34,7 @@ public class OpdRegistrationsController(ISender sender) : ClinicControllerBase
             GetApplicationId(), page, pageSize, search, doctorUserId,
             todayOnly, fromDate, toDate, status, notVisited), ct));
 
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(OpdRegistrationDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -73,6 +75,7 @@ public class OpdRegistrationsController(ISender sender) : ClinicControllerBase
             id, GetApplicationId(), dto.DoctorUserId, dto.DoctorName,
             dto.Fee, dto.Status, dto.Notes, GetCurrentUserId()), ct));
 
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet("doctor-count")]
     [ProducesResponseType(typeof(int), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetDoctorCount([FromQuery] Guid doctorUserId, CancellationToken ct)

@@ -81,6 +81,14 @@ public static class ServiceCollectionExtensions
             .AddPolicy(AuthPolicies.RequireClinicStaff, policy =>
                 policy.RequireAuthenticatedUser()
                       .AddRequirements(new ClinicRoleRequirement(AppRoles.ClinicStaffRoles)))
+            // ipd-clinical-flow D4: nursing notes, vitals, drug chart — per-clinic check
+            .AddPolicy(AuthPolicies.RequireNursing, policy =>
+                policy.RequireAuthenticatedUser()
+                      .AddRequirements(new ClinicRoleRequirement(AppRoles.NursingRoles)))
+            // ipd-clinical-flow D4: read/print IPD clinical data (adds Nurse + Receptionist)
+            .AddPolicy(AuthPolicies.RequireIpdCareTeam, policy =>
+                policy.RequireAuthenticatedUser()
+                      .AddRequirements(new ClinicRoleRequirement(AppRoles.IpdCareTeamRoles)))
             // System Admin only — genuine cross-tenant platform operations (e.g. listing every
             // clinic). Role check only; no per-clinic route/header context to validate.
             .AddPolicy(AuthPolicies.RequireSystemAdmin, policy =>

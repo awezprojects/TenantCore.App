@@ -1,0 +1,146 @@
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+@inject IIpdNotesApiClient NotesClient
+@inject IObstetricApiClient ObstetricClient
+@inject IToastService Toast
+
+@* ipd-clinical-flow (spec §3): nurse notes — date, sister, note/procedure. Loaded once when the
+   panel is first shown; writes update the cached list from the server response (rule 7). *@
+
+<div class="np-head">
+    <div class="np-title">Nurse notes</div>
+    @if (Context.NurseCanWrite)
+    {
+        <button class="opd-btn-primary" @onclick="OpenNew">+ Add note</button>
+    }
+</div>
+
+<div class="opd-table-card">
+    <table class="opd-table">
+        <thead><tr><th style="width:150px;">Date &amp; time</th><th style="width:160px;">Sister</th><th>Note / procedure</th><th style="width:130px;">Entered by</th><th style="width:130px;"></th></tr></thead>
+        <tbody>
+            @if (_loading) { <tr><td colspan="5" class="opd-empty">Loading…</td></tr> }
+            else if (_rows.Count == 0) { <tr><td colspan="5" class="opd-empty">No nurse notes yet.</td></tr> }
+            else
+            {
+                @foreach (var row in _rows.OrderByDescending(r => r.RecordedAt))
+                {
+                    <tr>
+                        <td>@DateTimeHelper.ToLocalString(row.RecordedAt)</td>
+                        <td>@row.SisterName</td>
+                        <td style="white-space:pre-wrap;">@row.Note</td>
+                        <td style="font-size:11px;color:#64748B;">@row.RecordedByName</td>
+                        <td>
+                            @if (Context.NurseCanWrite)
+                            {
+                                <button class="opd-btn" @onclick="() => OpenEdit(row)">Edit</button>
+                                <button class="opd-btn delete-btn" @onclick="() => _confirmDelete = row">Delete</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            }
+        </tbody>
+    </table>
+</div>
+
+<AppModal Visible="_editing" VisibleChanged="v => _editing = v" Title="@(_editId is null ? "Add nurse note" : "Edit nurse note")" Size="lg">
+    <ChildContent>
+    <div class="np-form">
+        <label><span>Date &amp; time</span><input type="datetime-local" class="opd-search-input" @bind="_recordedLocal" /></label>
+        <label><span>Sister</span>
+            <input class="opd-search-input" maxlength="150" list="np-sisters" @bind="_sister" />
+            <datalist id="np-sisters">@foreach (var s in Context.SisterSuggestions()) { <option value="@s"></option> }</datalist>
+        </label>
+        <label class="np-wide"><span>Note or procedure</span>
+            <textarea class="opd-search-input" style="min-height:110px;resize:vertical;" maxlength="2000" @bind="_note"></textarea></label>
+    </div>
+    </ChildContent>
+    <Footer>
+        <button class="opd-btn" @onclick="() => _editing = false">Cancel</button>
+        <button class="opd-btn-primary" disabled="@_saving" @onclick="SaveAsync">@(_saving ? "Saving…" : "Save")</button>
+    </Footer>
+</AppModal>
+
+<ConfirmDialog Visible="@(_confirmDelete is not null)" Title="Delete nurse note" IsBusy="_saving"
+               OnConfirm="DeleteAsync" OnCancel="() => _confirmDelete = null">
+    <p>Delete this nurse note? It is hidden from the record and prints, but kept in the audit trail.</p>
+</ConfirmDialog>
+
+@code {
+    [Parameter, EditorRequired] public IpdNotesContext Context { get; set; } = default!;
+
+    private List<IpdNursingNoteDto> _rows = [];
+    private bool _loading = true, _saving, _editing;
+    private Guid? _editId;
+    private DateTime _recordedLocal;
+    private string? _sister, _note;
+    private IpdNursingNoteDto? _confirmDelete;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await NotesClient.GetNursingNotesAsync(Context.IpdRegistrationId);
+        if (response.Success && response.Data is not null) _rows = response.Data.ToList();
+        else Toast.ShowError(response.Message ?? "Nurse notes could not be loaded.");
+        _loading = false;
+    }
+
+    private void OpenNew()
+    {
+        _editId = null;
+        _recordedLocal = IpdNotesContext.NowLocalForInput();
+        _sister = Context.CurrentUserName;
+        _note = null;
+        _editing = true;
+    }
+
+    private void OpenEdit(IpdNursingNoteDto row)
+    {
+        _editId = row.Id;
+        _recordedLocal = IpdNotesContext.ToLocalInput(row.RecordedAt);
+        _sister = row.SisterName;
+        _note = row.Note;
+        _editing = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_sister) || string.IsNullOrWhiteSpace(_note))
+        {
+            Toast.ShowWarning("Sister and note are required.");
+            return;
+        }
+
+        _saving = true;
+        var request = new SaveIpdNursingNoteRequest(_recordedLocal.ToUniversalTime(), _sister.Trim(), _note.Trim());
+        var response = _editId is { } id
+            ? await NotesClient.UpdateNursingNoteAsync(Context.IpdRegistrationId, id, request)
+            : await NotesClient.CreateNursingNoteAsync(Context.IpdRegistrationId, request);
+        _saving = false;
+
+        if (!response.Success || response.Data is null)
+        {
+            Toast.ShowError(response.Message ?? "The note could not be saved.");
+            return;
+        }
+
+        _rows.RemoveAll(r => r.Id == response.Data.Id);
+        _rows.Add(response.Data);
+        _editing = false;
+        Toast.ShowSuccess("Nurse note saved.");
+        await Context.RememberAsync(ObstetricClient, HistoryItemType.Sister, _sister);
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_confirmDelete is null) return;
+        var row = _confirmDelete;
+        _saving = true;
+        var response = await NotesClient.DeleteNursingNoteAsync(Context.IpdRegistrationId, row.Id);
+        _saving = false;
+        _confirmDelete = null;
+
+        if (response.Success) { _rows.RemoveAll(r => r.Id == row.Id); Toast.ShowSuccess("Nurse note deleted."); }
+        else Toast.ShowError(response.Message ?? "The note could not be deleted.");
+    }
+}

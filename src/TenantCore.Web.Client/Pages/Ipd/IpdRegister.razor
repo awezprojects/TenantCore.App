@@ -1,0 +1,184 @@
+@page "/ipd/register"
+@layout AuthorizedLayout
+@inject IIpdClinicalReportApiClient ReportClient
+@inject ClinicContextService ClinicContext
+@inject AuthStateService AuthState
+@inject IToastService Toast
+@inject NavigationManager Navigation
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+
+<PageTitle>IPD Patients - CloudClinic</PageTitle>
+
+@* ipd-clinical-flow: entry point for doctors, nurses and admins (spec §7 "IPD register list").
+   Workspace rule 7: ONE fetch per Apply; search and "My patients" filter the cached rows. *@
+
+<div class="opd-page">
+    <div class="opd-header">
+        <div>
+            <div class="opd-title">IPD Patients</div>
+            <div class="opd-subtitle">Open an admission's clinical record, notes and discharge card</div>
+        </div>
+    </div>
+
+    <div class="opd-filter-bar" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:16px;">
+        <button class="opd-tab @(_currentlyAdmitted ? "active" : "")" @onclick="() => SetModeAsync(true)">Currently admitted</button>
+        <button class="opd-tab @(!_currentlyAdmitted ? "active" : "")" @onclick="() => SetModeAsync(false)">Admitted between</button>
+        @if (!_currentlyAdmitted)
+        {
+            <input type="date" class="opd-search-input" style="max-width:160px;" @bind="_from" />
+            <span>to</span>
+            <input type="date" class="opd-search-input" style="max-width:160px;" @bind="_to" />
+            <button class="opd-btn-primary" disabled="@_loading" @onclick="LoadAsync">Apply</button>
+        }
+        <input class="opd-search-input" style="flex:1;min-width:200px;" placeholder="Search patient, admission no., phone or doctor…"
+               @bind="_search" @bind:event="oninput" maxlength="100" />
+        @if (_isDoctor)
+        {
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:#334155;white-space:nowrap;">
+                <input type="checkbox" @bind="_myPatientsOnly" /> My patients
+            </label>
+        }
+    </div>
+
+    <div class="opd-table-card">
+        <table class="opd-table">
+            <thead>
+                <tr>
+                    <th>Admission</th>
+                    <th>Patient</th>
+                    <th>Doctor</th>
+                    <th>Admitted</th>
+                    <th>Discharged</th>
+                    <th>Bed</th>
+                    <th>Status</th>
+                    <th>Clinical record</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @if (_loading)
+                {
+                    <tr><td colspan="9" class="opd-empty">Loading…</td></tr>
+                }
+                else if (!Visible.Any())
+                {
+                    <tr><td colspan="9" class="opd-empty">No admissions found.</td></tr>
+                }
+                else
+                {
+                    @foreach (var row in Visible)
+                    {
+                        <tr>
+                            <td>@row.AdmissionNumber</td>
+                            <td>
+                                <div style="font-weight:600;">@row.PatientName</div>
+                                <div style="font-size:11px;color:#64748B;">@(row.PatientAgeYears is int a ? $"{a} yrs · " : "")@row.PatientPhoneNumber</div>
+                            </td>
+                            <td>@row.DoctorName</td>
+                            <td>@DateTimeHelper.ToLocalString(row.AdmissionDate)</td>
+                            <td>@(row.DischargeDate is DateTime d ? DateTimeHelper.ToLocalString(d) : "—")</td>
+                            <td>@BedLabel(row)</td>
+                            <td><span style="@StatusStyle(row.Status)">@row.Status</span></td>
+                            <td><span style="@RecordStyle(row.ClinicalRecordStatus)">@RecordLabel(row.ClinicalRecordStatus)</span></td>
+                            <td><button class="opd-btn" @onclick="() => Navigation.NavigateTo(ClinicalUrl(row.IpdRegistrationId))">Open</button></td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    private const string BadgeBase = "display:inline-block;padding:2px 10px;border-radius:12px;font-size:11px;font-weight:700;";
+
+    private bool _loading = true;
+    private bool _currentlyAdmitted = true;
+    private DateTime _from = DateTime.Today.AddDays(-29);
+    private DateTime _to = DateTime.Today;
+    private string _search = string.Empty;
+    private bool _myPatientsOnly;
+    private bool _isDoctor;
+    private IReadOnlyList<IpdAdmissionRegisterRowDto> _rows = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        _isDoctor = AuthState.GetRolesForApplication(ClinicContext.SelectedApplicationId)
+            .Any(r => r.Equals("Doctor", StringComparison.OrdinalIgnoreCase));
+        await LoadAsync();
+    }
+
+    private async Task SetModeAsync(bool currentlyAdmitted)
+    {
+        if (_currentlyAdmitted == currentlyAdmitted) return;
+        _currentlyAdmitted = currentlyAdmitted;
+        if (currentlyAdmitted) await LoadAsync();
+        else _rows = [];   // wait for Apply — a range is a deliberate, one-off fetch
+    }
+
+    private async Task LoadAsync()
+    {
+        if (!_currentlyAdmitted && _to < _from)
+        {
+            Toast.ShowWarning("The end date must be on or after the start date.");
+            return;
+        }
+
+        _loading = true;
+        var response = _currentlyAdmitted
+            ? await ReportClient.GetAdmissionRegisterAsync(null, null, currentlyAdmitted: true, patientId: null)
+            : await ReportClient.GetAdmissionRegisterAsync(_from.ToUniversalTime(), _to.AddDays(1).ToUniversalTime(), currentlyAdmitted: false, patientId: null);
+
+        if (response.Success && response.Data is not null) _rows = response.Data;
+        else { _rows = []; Toast.ShowError(response.Message ?? "Could not load admissions."); }
+        _loading = false;
+    }
+
+    // In-memory only (rule 7).
+    private IEnumerable<IpdAdmissionRegisterRowDto> Visible
+    {
+        get
+        {
+            IEnumerable<IpdAdmissionRegisterRowDto> rows = _rows;
+            if (_myPatientsOnly && AuthState.CurrentUser is { } me)
+                rows = rows.Where(r => r.DoctorUserId == me.UserId);
+
+            var term = _search.Trim();
+            if (term.Length > 0)
+                rows = rows.Where(r =>
+                    r.PatientName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    r.AdmissionNumber.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    r.PatientPhoneNumber.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                    r.DoctorName.Contains(term, StringComparison.OrdinalIgnoreCase));
+            return rows;
+        }
+    }
+
+    private static string ClinicalUrl(Guid id) => $"/ipd/{id}/clinical";
+
+    private static string BedLabel(IpdAdmissionRegisterRowDto r) =>
+        string.IsNullOrWhiteSpace(r.BedNumber) ? "—" : $"{r.WardName} · {r.RoomNumber} · {r.BedNumber}";
+
+    private static string StatusStyle(IpdStatus status) => BadgeBase + (status switch
+    {
+        IpdStatus.Admitted => "background:#FEF3C7;color:#92400E;",
+        IpdStatus.Discharged => "background:#DCFCE7;color:#166534;",
+        IpdStatus.Cancelled => "background:#FEE2E2;color:#991B1B;",   // DEF-IPDC-05: now listed in "Admitted between"
+        _ => "background:#F1F5F9;color:#475569;"
+    });
+
+    private static string RecordLabel(IpdClinicalRecordStatus? status) => status switch
+    {
+        IpdClinicalRecordStatus.Finalized => "Finalized",
+        IpdClinicalRecordStatus.Draft => "Draft",
+        _ => "Not started"
+    };
+
+    private static string RecordStyle(IpdClinicalRecordStatus? status) => BadgeBase + (status switch
+    {
+        IpdClinicalRecordStatus.Finalized => "background:#DCFCE7;color:#166534;",
+        IpdClinicalRecordStatus.Draft => "background:#FEF3C7;color:#92400E;",
+        _ => "background:#F1F5F9;color:#475569;"
+    });
+}

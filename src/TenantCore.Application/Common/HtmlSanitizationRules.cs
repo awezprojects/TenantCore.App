@@ -20,6 +20,16 @@ public static class HtmlSanitizationRules
     public static bool HasNoScriptInjection(string? value) =>
         string.IsNullOrEmpty(value) || !DangerousContent.IsMatch(value);
 
+    // DEF-IPDC-08: a tag-shaped token — "<b>", "</p>", "<img …>", "<!-- … -->". HasNoScriptInjection
+    // lets harmless tags such as <b>x</b> through. Unlike HasNoHtmlTags this still allows the bare
+    // comparisons clinical text needs ("SpO2 < 90", "> 37.5 °C", "Hb <7 g/dL"): after the "<" (and
+    // an optional "/") a tag must start with a letter, "!" or "?".
+    private static readonly Regex TagLike = new(
+        @"<\s*/?\s*[a-z!?][^<>]*>", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    public static bool HasNoHtmlTagMarkup(string? value) =>
+        string.IsNullOrEmpty(value) || !TagLike.IsMatch(value);
+
     // For fields where a link is never a legitimate value (names, reasons, short notes) —
     // bare URLs and anchor markup are the concrete, checkable part of "phishing content."
     // Do not apply this to fields that may legitimately hold a URL (e.g. a clinic website).

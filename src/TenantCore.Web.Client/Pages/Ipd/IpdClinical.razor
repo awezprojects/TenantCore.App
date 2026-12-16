@@ -1,0 +1,270 @@
+@page "/ipd/{Id:guid}/clinical"
+@layout AuthorizedLayout
+@inject IClinicApiClient ClinicClient
+@inject IIpdClinicalApiClient IpdClinicalClient
+@inject IObstetricApiClient ObstetricClient
+@inject IApplicationApiClient AppClient
+@inject ClinicContextService ClinicContext
+@inject AuthStateService AuthState
+@inject IToastService Toast
+@inject NavigationManager Navigation
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+@using TenantCore.Web.Client.Pages.Ipd.Clinical
+
+<PageTitle>IPD Clinical - CloudClinic</PageTitle>
+
+@* Shared by the Notes and Babies tab forms. *@
+<style>
+    .np-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
+    .np-title { font-weight:800; font-size:15px; color:#0F172A; }
+    .np-form { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; }
+    .np-form label { display:flex; flex-direction:column; gap:4px; font-size:12px; color:#475569; font-weight:600; }
+    .np-form .np-wide { grid-column:span 2; }
+    @@media (max-width: 700px) { .np-form { grid-template-columns:1fr; } .np-form .np-wide { grid-column:auto; } }
+</style>
+
+@* ipd-clinical-flow: one page per admission. Data is loaded once when the page opens (and each
+   tab's own data the first time that tab is shown); writes update local state from the server's
+   response instead of re-fetching (workspace rule 7). *@
+
+<div class="opd-page">
+    <div class="opd-header">
+        <div>
+            <button class="opd-btn" style="margin-bottom:6px;" @onclick='() => Navigation.NavigateTo("/ipd/register")'>← IPD Patients</button>
+            <div class="opd-title">@(_registration?.PatientName ?? "IPD Clinical")</div>
+            @if (_registration is not null)
+            {
+                <div class="opd-subtitle">
+                    @_registration.AdmissionNumber · Admitted @DateTimeHelper.ToLocalString(_registration.AdmissionDate)
+                    @if (_registration.DischargeDate is DateTime d) { <text> · Discharged @DateTimeHelper.ToLocalString(d)</text> }
+                    @if (!string.IsNullOrWhiteSpace(_registration.BedNumber)) { <text> · @_registration.WardName / @_registration.RoomNumber / @_registration.BedNumber</text> }
+                    · Dr. @_registration.DoctorName
+                </div>
+            }
+        </div>
+        @if (_registration is not null)
+        {
+            <div style="display:flex;gap:8px;align-items:center;">
+                <span style="@StatusStyle(_registration.Status)">@_registration.Status</span>
+                @if (_record is not null)
+                {
+                    <span style="@RecordStyle(_record)">@RecordLabel(_record)</span>
+                }
+            </div>
+        }
+    </div>
+
+    @if (_loading)
+    {
+        <div style="padding:40px 0;text-align:center;color:#64748B;">Loading the clinical record…</div>
+    }
+    else if (_registration is null || _record is null)
+    {
+        <div style="padding:40px 0;text-align:center;color:#B91C1C;">@(_error ?? "This admission could not be loaded.")</div>
+    }
+    else
+    {
+        <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;">
+            <button class="opd-tab @(_tab == "record" ? "active" : "")" @onclick='() => OpenTabAsync("record")'>Clinical Record</button>
+            <button class="opd-tab @(_tab == "notes" ? "active" : "")" @onclick='() => OpenTabAsync("notes")'>Notes &amp; Charts</button>
+            <button class="opd-tab @(_tab == "babies" ? "active" : "")" @onclick='() => OpenTabAsync("babies")'>Babies</button>
+            <button class="opd-tab @(_tab == "card" ? "active" : "")" @onclick='() => OpenTabAsync("card")'>Discharge Card</button>
+            <button class="opd-tab @(_tab == "print" ? "active" : "")" @onclick='() => OpenTabAsync("print")'>Print</button>
+        </div>
+
+        @* Visited tabs stay alive (hidden) so their loaded data is reused, never re-fetched. *@
+        <div style="@Show("record")">
+            <ClinicalRecordTab Registration="_registration"
+                               Record="_record"
+                               LookupItems="_lookups"
+                               CanEdit="_canEditRecord"
+                               OnRecordChanged="OnRecordChanged" />
+        </div>
+
+        @if (_visited.Contains("notes"))
+        {
+            <div style="@Show("notes")">
+                @if (_notesContext is null)
+                {
+                    <div style="padding:30px 0;text-align:center;color:#64748B;">Loading notes…</div>
+                }
+                else
+                {
+                    <NotesTab @key="_notesContext" Context="_notesContext" />
+                }
+            </div>
+        }
+
+        @if (_visited.Contains("babies"))
+        {
+            <div style="@Show("babies")">
+                <BabiesTab IpdRegistrationId="Id"
+                           CanWrite="@(_canEditRecord && !IsLocked)"
+                           CanPrintCertificate="@(AuthState.IsReception(ClinicContext.SelectedApplicationId) || _canEditRecord)"
+                           IsClinicAdmin="@AuthState.IsClinicAdmin(ClinicContext.SelectedApplicationId)"
+                           OnBabiesChanged="() => _babiesVersion++" />
+            </div>
+        }
+
+        @if (_visited.Contains("print"))
+        {
+            <div style="@Show("print")">
+                <PrintTab IpdRegistrationId="Id" IsClinicAdmin="@AuthState.IsClinicAdmin(ClinicContext.SelectedApplicationId)" />
+            </div>
+        }
+
+        @if (_visited.Contains("card"))
+        {
+            <div style="@Show("card")">
+                <DischargeCardTab IpdRegistrationId="Id"
+                                  HasSavedRecord="@(!_record.IsNew)"
+                                  RecordVersion="@RecordVersionKey" />
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private const string BadgeBase = "display:inline-block;padding:3px 12px;border-radius:12px;font-size:12px;font-weight:700;";
+
+    [Parameter] public Guid Id { get; set; }
+
+    private IpdRegistrationDto? _registration;
+    private IpdClinicalRecordDto? _record;
+    private List<HistoryLookupItemDto> _lookups = [];
+    private bool _loading = true;
+    private bool _canEditRecord;
+    private string? _error;
+    private string _tab = "record";
+    private readonly HashSet<string> _visited = ["record"];
+    private IpdNotesContext? _notesContext;
+    private bool _notesContextLocked;
+
+    // Changes whenever the saved record or the babies change (save, finalize, addendum, baby
+    // add/edit/delete) so the card tab knows its cached card is stale.
+    private int _babiesVersion;
+    private string RecordVersionKey => $"{_record?.RowVersion}|{_record?.Addenda.Count}|{_babiesVersion}";
+
+    // OBS-IPDC-08: Blazor reuses this page when only the {Id} in the URL changes (an in-app link or
+    // back/forward between two admissions). Loading only in OnInitializedAsync kept showing the
+    // previous patient while the tabs already used the new Id. Every new Id now starts clean.
+    private Guid _loadedId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Id == _loadedId) return;
+        _loadedId = Id;
+
+        // Back to the first-open state: tabs, caches and the notes context belong to one admission.
+        _registration = null;
+        _record = null;
+        _error = null;
+        _loading = true;
+        _tab = "record";
+        _visited.Clear();
+        _visited.Add("record");
+        _notesContext = null;
+        _notesContextLocked = false;
+        _babiesVersion = 0;
+
+        var id = Id;
+        var appId = ClinicContext.SelectedApplicationId;
+        _canEditRecord = AuthState.IsClinical(appId);
+
+        var registrationTask = ClinicClient.GetIpdRegistrationByIdAsync(id);
+        var recordTask = IpdClinicalClient.GetClinicalRecordAsync(id);
+        var lookupTask = ObstetricClient.GetHistoryLookupItemsAsync();
+        await Task.WhenAll(registrationTask, recordTask, lookupTask);
+
+        // The user moved to another admission while this one was loading — its load owns the page now.
+        if (id != Id) return;
+
+        var registrationResponse = await registrationTask;
+        if (registrationResponse.Success) _registration = registrationResponse.Data;
+        else _error = registrationResponse.Message;
+
+        var recordResponse = await recordTask;
+        if (recordResponse.Success) _record = recordResponse.Data;
+        else _error ??= recordResponse.Message;
+
+        var lookupResponse = await lookupTask;
+        if (lookupResponse.Success && lookupResponse.Data is not null) _lookups = lookupResponse.Data.ToList();
+        else Toast.ShowWarning("Suggestion lists could not be loaded — you can still type values.");
+
+        _loading = false;
+    }
+
+    private void OnRecordChanged(IpdClinicalRecordDto updated)
+    {
+        _record = updated;
+        // Finalizing locks the notes too (D6) — rebuild the shared notes context when that flips.
+        if (_notesContext is not null && IsLocked != _notesContextLocked)
+            _notesContext = BuildNotesContext(_notesContext.DoctorNames, _notesContext.NurseNames);
+        StateHasChanged();
+    }
+
+    private bool IsLocked =>
+        _registration?.Status == IpdStatus.Cancelled || _record?.Status == IpdClinicalRecordStatus.Finalized;
+
+    private string Show(string key) => _tab == key ? string.Empty : "display:none;";
+
+    private async Task OpenTabAsync(string key)
+    {
+        _tab = key;
+        _visited.Add(key);
+        if (key == "notes" && _notesContext is null)
+            await LoadNotesContextAsync();
+    }
+
+    // The staff roster (doctor / sister pickers) is fetched once per page, the first time Notes opens.
+    private async Task LoadNotesContextAsync()
+    {
+        var appId = ClinicContext.SelectedApplicationId;
+        var staff = await AppClient.GetClinicStaffDirectoryAsync(appId);
+        var roster = staff.Success && staff.Data is not null ? staff.Data : [];
+
+        bool HasRole(ClinicStaffDirectoryDto s, string role) =>
+            s.RoleNames.Any(r => r.Equals(role, StringComparison.OrdinalIgnoreCase)) ||
+            string.Equals(s.RoleName, role, StringComparison.OrdinalIgnoreCase);
+
+        var doctors = roster.Where(s => HasRole(s, "Doctor")).Select(s => s.FullName).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+        var nurses = roster.Where(s => HasRole(s, "Nurse")).Select(s => s.FullName).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+
+        _notesContext = BuildNotesContext(doctors, nurses);
+    }
+
+    private IpdNotesContext BuildNotesContext(IReadOnlyList<string> doctors, IReadOnlyList<string> nurses)
+    {
+        var appId = ClinicContext.SelectedApplicationId;
+        _notesContextLocked = IsLocked;
+        return new IpdNotesContext
+        {
+            IpdRegistrationId = Id,
+            Registration = _registration!,
+            CanWriteDoctorNotes = AuthState.IsClinical(appId),
+            CanWriteNursingNotes = AuthState.IsNursing(appId),
+            Locked = IsLocked,
+            Lookups = _lookups,
+            DoctorNames = doctors,
+            NurseNames = nurses,
+            CurrentUserName = AuthState.CurrentUser?.FullName ?? string.Empty
+        };
+    }
+
+    private static string StatusStyle(IpdStatus status) => BadgeBase + (status switch
+    {
+        IpdStatus.Admitted => "background:#FEF3C7;color:#92400E;",
+        IpdStatus.Discharged => "background:#DCFCE7;color:#166534;",
+        IpdStatus.Cancelled => "background:#FEE2E2;color:#991B1B;",
+        _ => "background:#F1F5F9;color:#475569;"
+    });
+
+    private static string RecordLabel(IpdClinicalRecordDto record) =>
+        record.IsNew ? "Record not started" : record.Status == IpdClinicalRecordStatus.Finalized ? "Record finalized" : "Record draft";
+
+    private static string RecordStyle(IpdClinicalRecordDto record) => BadgeBase +
+        (record.IsNew ? "background:#F1F5F9;color:#475569;"
+         : record.Status == IpdClinicalRecordStatus.Finalized ? "background:#DCFCE7;color:#166534;"
+         : "background:#DBEAFE;color:#1E40AF;");
+}

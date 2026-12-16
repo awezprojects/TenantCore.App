@@ -12,4 +12,5 @@ public interface IObstetricApiClient
     Task<ApiResponse<ObstetricDatesDto>> SetEddByUsgAsync(Guid prescriptionId, SetEddByUsgRequest request);
     Task<ApiResponse<IEnumerable<HistoryLookupItemDto>>> GetHistoryLookupItemsAsync();
     Task<ApiResponse<HistoryLookupItemDto>> AddHistoryLookupItemAsync(AddHistoryLookupItemDto dto);
+    Task<ApiResponse> DeleteHistoryLookupItemAsync(Guid id);
 }

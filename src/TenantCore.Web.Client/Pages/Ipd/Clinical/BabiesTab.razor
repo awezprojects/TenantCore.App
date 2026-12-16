@@ -1,0 +1,267 @@
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+@inject IIpdClinicalApiClient IpdClinicalClient
+@inject IJSRuntime JS
+@inject IToastService Toast
+
+@* ipd-clinical-flow (spec §5–§6): one record per baby (twins = two records). Doctors add/edit;
+   reception and doctors print certificates; only a Clinic Admin can void one (D7). *@
+
+<div class="np-head" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+    <div style="font-weight:800;font-size:15px;color:#0F172A;">Babies</div>
+    <div style="display:flex;gap:8px;">
+        @if (_rows.Any(CanCertify))
+        {
+            <button class="opd-btn" @onclick="() => PrintCertificatesAsync(null)">🖨️ Print all certificates</button>
+        }
+        @if (CanWrite)
+        {
+            <button class="opd-btn-primary" @onclick="OpenNew">+ Add baby</button>
+        }
+    </div>
+</div>
+
+<div class="opd-table-card">
+    <table class="opd-table">
+        <thead>
+            <tr><th>#</th><th>Sex</th><th>Born</th><th>Weight</th><th>Mode of birth</th><th>MCTS</th><th>On card</th><th>Certificate</th><th style="width:240px;"></th></tr>
+        </thead>
+        <tbody>
+            @if (_loading) { <tr><td colspan="9" class="opd-empty">Loading…</td></tr> }
+            else if (_rows.Count == 0) { <tr><td colspan="9" class="opd-empty">No baby recorded for this admission.</td></tr> }
+            else
+            {
+                @foreach (var b in _rows.OrderBy(r => r.BabyOrder))
+                {
+                    <tr>
+                        <td>@b.BabyOrder</td>
+                        <td>@b.Sex</td>
+                        <td>@DateTimeHelper.ToLocalString(b.BirthDateTime)</td>
+                        <td>@b.WeightGrams g</td>
+                        <td>@ModeOfBirthLabels.Label(b.ModeOfBirth)</td>
+                        <td>@(b.MctsNumber ?? "—")</td>
+                        <td>@(b.PrintOnCard ? "✓" : "—")</td>
+                        <td>@(b.CertificateNumber ?? (b.ModeOfBirth == ModeOfBirth.StillBirth ? "Not applicable" : "Not issued"))</td>
+                        <td>
+                            <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                                @if (CanCertify(b))
+                                {
+                                    <button class="opd-btn" @onclick="() => PrintCertificatesAsync(b.Id)">Certificate</button>
+                                }
+                                @if (CanWrite)
+                                {
+                                    <button class="opd-btn" @onclick="() => OpenEdit(b)">Edit</button>
+                                    @if (b.CertificateNumber is null)
+                                    {
+                                        <button class="opd-btn delete-btn" @onclick="() => _confirmDelete = b">Delete</button>
+                                    }
+                                }
+                                @if (IsClinicAdmin && b.CertificateNumber is not null)
+                                {
+                                    <button class="opd-btn delete-btn" @onclick="() => OpenVoid(b)">Void cert.</button>
+                                }
+                            </div>
+                        </td>
+                    </tr>
+                }
+            }
+        </tbody>
+    </table>
+</div>
+
+<AppModal Visible="_editing" VisibleChanged="v => _editing = v" Title="@(_editId is null ? "Add baby" : "Edit baby")" Size="lg">
+    <ChildContent>
+        @if (_editingCertified)
+        {
+            <div style="background:#FEF3C7;color:#92400E;border-radius:8px;padding:8px 12px;font-size:12px;margin-bottom:10px;">
+                A birth certificate has been issued — sex, date, time, weight and mode of birth are locked until a Clinic Admin voids it.
+            </div>
+        }
+        <div class="np-form">
+            <label><span>Sex</span>
+                <select class="opd-search-input" @bind="_sex" disabled="@_editingCertified">
+                    <option value="@Gender.Female">Female</option>
+                    <option value="@Gender.Male">Male</option>
+                </select></label>
+            <label><span>Date &amp; time of birth</span><input type="datetime-local" class="opd-search-input" @bind="_bornLocal" disabled="@_editingCertified" /></label>
+            <label><span>Birth weight (grams)</span><input type="number" min="300" max="6500" class="opd-search-input" @bind="_weight" disabled="@_editingCertified" /></label>
+            <label><span>Mode of birth</span>
+                <select class="opd-search-input" @bind="_mode" disabled="@_editingCertified">
+                    @foreach (var m in Enum.GetValues<ModeOfBirth>()) { <option value="@m">@ModeOfBirthLabels.Label(m)</option> }
+                </select></label>
+            <label><span>MCTS number</span><input class="opd-search-input" inputmode="numeric" maxlength="20" @bind="_mcts" /></label>
+            <label style="flex-direction:row;align-items:center;gap:8px;margin-top:18px;"><input type="checkbox" @bind="_printOnCard" /> Print on discharge card &amp; certificate</label>
+            @if (_editId is null && _rows.Count == 0)
+            {
+                <label class="np-wide" style="flex-direction:row;align-items:center;gap:8px;">
+                    <input type="checkbox" @bind="_closeTenure" /> Close the mother's active pregnancy as Delivered
+                </label>
+            }
+        </div>
+    </ChildContent>
+    <Footer>
+        <button class="opd-btn" @onclick="() => _editing = false">Cancel</button>
+        <button class="opd-btn-primary" disabled="@_saving" @onclick="SaveAsync">@(_saving ? "Saving…" : "Save")</button>
+    </Footer>
+</AppModal>
+
+<AppModal Visible="_voiding is not null" VisibleChanged="v => { if (!v) _voiding = null; }" Title="Void birth certificate">
+    <ChildContent>
+        <p style="font-size:13px;">Void certificate <b>@_voiding?.CertificateNumber</b>? The number is never reused — the next print issues a new one.</p>
+        <textarea class="opd-search-input" style="width:100%;min-height:70px;" maxlength="250" placeholder="Reason (required)" @bind="_voidReason"></textarea>
+    </ChildContent>
+    <Footer>
+        <button class="opd-btn" @onclick="() => _voiding = null">Cancel</button>
+        <button class="opd-btn-primary" style="background:#DC2626;" disabled="@(_saving || string.IsNullOrWhiteSpace(_voidReason))" @onclick="VoidAsync">Void certificate</button>
+    </Footer>
+</AppModal>
+
+<ConfirmDialog Visible="@(_confirmDelete is not null)" Title="Delete baby record" IsBusy="_saving"
+               OnConfirm="DeleteAsync" OnCancel="() => _confirmDelete = null">
+    <p>Delete Baby @_confirmDelete?.BabyOrder? It is removed from the card and registers, but kept in the audit trail.</p>
+</ConfirmDialog>
+
+@code {
+    [Parameter, EditorRequired] public Guid IpdRegistrationId { get; set; }
+    [Parameter] public bool CanWrite { get; set; }
+    [Parameter] public bool CanPrintCertificate { get; set; }
+    [Parameter] public bool IsClinicAdmin { get; set; }
+    // Fired after any change so the parent can invalidate the cached discharge card.
+    [Parameter] public EventCallback OnBabiesChanged { get; set; }
+
+    private List<IpdBabyRecordDto> _rows = [];
+    private bool _loading = true, _saving, _editing, _editingCertified, _printOnCard = true, _closeTenure = true;
+    private Guid? _editId;
+    private Gender _sex = Gender.Female;
+    private DateTime _bornLocal;
+    private int _weight;
+    private ModeOfBirth _mode = ModeOfBirth.Normal;
+    private string? _mcts, _voidReason;
+    private IpdBabyRecordDto? _confirmDelete, _voiding;
+
+    private bool CanCertify(IpdBabyRecordDto b) => CanPrintCertificate && b.ModeOfBirth != ModeOfBirth.StillBirth;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await IpdClinicalClient.GetBabiesAsync(IpdRegistrationId);
+        if (response.Success && response.Data is not null) _rows = response.Data.ToList();
+        else Toast.ShowError(response.Message ?? "Baby records could not be loaded.");
+        _loading = false;
+    }
+
+    private void OpenNew()
+    {
+        _editId = null;
+        _editingCertified = false;
+        (_sex, _weight, _mode, _mcts, _printOnCard, _closeTenure) = (Gender.Female, 3000, ModeOfBirth.Normal, null, true, true);
+        _bornLocal = IpdNotesContext.NowLocalForInput();
+        _editing = true;
+    }
+
+    private void OpenEdit(IpdBabyRecordDto b)
+    {
+        _editId = b.Id;
+        _editingCertified = b.CertificateNumber is not null;
+        (_sex, _weight, _mode, _mcts, _printOnCard) = (b.Sex, b.WeightGrams, b.ModeOfBirth, b.MctsNumber, b.PrintOnCard);
+        _bornLocal = IpdNotesContext.ToLocalInput(b.BirthDateTime);
+        _editing = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        var bornUtc = _bornLocal.ToUniversalTime();
+        var response = _editId is { } id
+            ? await IpdClinicalClient.UpdateBabyAsync(IpdRegistrationId, id, new UpdateIpdBabyRecordRequest(_sex, bornUtc, _weight, _mode, _mcts, _printOnCard))
+            : await IpdClinicalClient.CreateBabyAsync(IpdRegistrationId, new CreateIpdBabyRecordRequest(_sex, bornUtc, _weight, _mode, _mcts, _printOnCard, _closeTenure));
+        _saving = false;
+
+        if (!response.Success || response.Data is null)
+        {
+            Toast.ShowError(response.Message ?? "The baby record could not be saved.");
+            return;
+        }
+
+        _rows.RemoveAll(r => r.Id == response.Data.Id);
+        _rows.Add(response.Data);
+        _editing = false;
+        Toast.ShowSuccess("Baby record saved.");
+        await OnBabiesChanged.InvokeAsync();
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_confirmDelete is null) return;
+        var b = _confirmDelete;
+        _saving = true;
+        var response = await IpdClinicalClient.DeleteBabyAsync(IpdRegistrationId, b.Id);
+        _saving = false;
+        _confirmDelete = null;
+
+        if (response.Success)
+        {
+            _rows.RemoveAll(r => r.Id == b.Id);
+            Toast.ShowSuccess("Baby record deleted.");
+            await OnBabiesChanged.InvokeAsync();
+        }
+        else Toast.ShowError(response.Message ?? "The baby record could not be deleted.");
+    }
+
+    private void OpenVoid(IpdBabyRecordDto b)
+    {
+        _voiding = b;
+        _voidReason = null;
+    }
+
+    private async Task VoidAsync()
+    {
+        if (_voiding is null || string.IsNullOrWhiteSpace(_voidReason)) return;
+        var b = _voiding;
+        _saving = true;
+        var response = await IpdClinicalClient.VoidBirthCertificateAsync(IpdRegistrationId, b.Id, new VoidBirthCertificateRequest(_voidReason.Trim()));
+        _saving = false;
+
+        if (response.Success)
+        {
+            _rows.RemoveAll(r => r.Id == b.Id);
+            _rows.Add(b with { CertificateNumber = null, CertificateIssuedAt = null });
+            _voiding = null;
+            Toast.ShowSuccess("Certificate voided.");
+        }
+        else Toast.ShowError(response.Message ?? "The certificate could not be voided.");
+    }
+
+    // Issue first (idempotent — an already-issued certificate comes back unchanged) so the table
+    // shows the number immediately, then open the print page, which gets the same certificate.
+    private async Task PrintCertificatesAsync(Guid? babyId)
+    {
+        var targets = _rows.Where(r => CanCertify(r) && (babyId is null || r.Id == babyId)).ToList();
+        if (targets.Count == 0) return;
+
+        _saving = true;
+        foreach (var baby in targets.Where(t => t.CertificateNumber is null))
+        {
+            var issued = await IpdClinicalClient.IssueBirthCertificateAsync(IpdRegistrationId, baby.Id);
+            if (!issued.Success || issued.Data is null)
+            {
+                _saving = false;
+                Toast.ShowError(issued.Message ?? "The certificate could not be issued.");
+                return;
+            }
+
+            _rows.RemoveAll(r => r.Id == baby.Id);
+            _rows.Add(baby with { CertificateNumber = issued.Data.CertificateNumber, CertificateIssuedAt = issued.Data.IssuedAt });
+        }
+        _saving = false;
+
+        var target = babyId?.ToString() ?? "all";
+        try
+        {
+            await JS.InvokeVoidAsync("window.open", $"/ipd/birth-certificate-print?id={IpdRegistrationId}&babyId={target}", "_blank");
+        }
+        catch (JSException)
+        {
+            Toast.ShowError("The print window was blocked — allow pop-ups for this site.");
+        }
+    }
+}

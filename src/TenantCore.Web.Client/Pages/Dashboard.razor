@@ -421,6 +421,15 @@ else
             return;
         }
 
+        // ipd-clinical-flow D4: a Nurse with no reception/doctor role has no reception dashboard
+        // (every call on it would 403) — send them to their working page instead.
+        if (!_isDoctor && selectedAppId != Guid.Empty &&
+            AuthState.IsNurse(selectedAppId) && !AuthState.IsReception(selectedAppId))
+        {
+            Nav.NavigateTo("/ipd/register");
+            return;
+        }
+
         var fullName = AuthState.CurrentUser?.FullName ?? "User";
         _greeting = GetGreeting();
 

@@ -456,9 +456,10 @@ else
             @if (_inviteMode == 0)
             {
                 <div>
-                    <div style="font-size:12px;font-weight:600;color:#64748B;margin-bottom:6px;">Search by email address</div>
+                    @* FND-SEC-04: an exact, complete address only — partial text no longer lists accounts. *@
+                    <div style="font-size:12px;font-weight:600;color:#64748B;margin-bottom:6px;">Enter the person's full email address</div>
                     <input type="email" class="form-input"
-                           placeholder="Type email to search..."
+                           placeholder="name@example.com"
                            value="@_searchEmail"
                            @oninput="OnSearchEmailInput"
                            disabled="@_saving" />
@@ -493,12 +494,12 @@ else
                         }
                     </div>
                 }
-                else if (_searchResults != null && _searchResults.Count == 0 && !string.IsNullOrWhiteSpace(_searchEmail) && _searchEmail.Length >= 3)
+                else if (_searchResults != null && _searchResults.Count == 0 && LooksLikeCompleteEmail(_searchEmail))
                 {
                     <div style="padding:14px;background:#FFFBEB;border-radius:10px;border:1px solid #FDE68A;
                                 font-size:13px;color:#92400E;display:flex;align-items:center;gap:8px;">
                         <span>⚠</span>
-                        <span>No user found with that email. Switch to <b>New Invitation</b> to invite them.</span>
+                        <span>No account to add with that email: it isn't registered, or the person is already a member of this clinic. To invite someone new, switch to <b>New Invitation</b>.</span>
                     </div>
                 }
 
@@ -1057,7 +1058,8 @@ else
         _searchEmail          = e.Value?.ToString();
         _selectedExistingUser = null;
 
-        if (string.IsNullOrWhiteSpace(_searchEmail) || _searchEmail.Length < 3)
+        // FND-SEC-04: Auth matches a complete address only, so don't search on partial text.
+        if (!LooksLikeCompleteEmail(_searchEmail))
         {
             _searchResults = null;
             return;
@@ -1069,7 +1071,7 @@ else
         try
         {
             await Task.Delay(350, token);
-            await OnSearchEmailChanged(_searchEmail);
+            await OnSearchEmailChanged(_searchEmail!);   // non-null: LooksLikeCompleteEmail passed above
         }
         catch (OperationCanceledException) { }
     }
@@ -1080,11 +1082,20 @@ else
         StateHasChanged();
         try
         {
-            var result = await AuthClient.SearchUsersByEmailAsync(value);
+            // The clinic id lets Auth leave out people who are already members (FND-SEC-04).
+            var result = await AuthClient.SearchUsersByEmailAsync(value.Trim(), _applicationId);
             _searchResults = result.Success ? result.Data ?? [] : [];
         }
         catch { _searchResults = []; }
         finally { _searching = false; StateHasChanged(); }
+    }
+
+    private static bool LooksLikeCompleteEmail(string? value)
+    {
+        var v = value?.Trim();
+        if (string.IsNullOrEmpty(v) || v.Contains(' ')) return false;
+        var at = v.LastIndexOf('@');
+        return at > 0 && v.IndexOf('.', at) > at + 1 && !v.EndsWith('.');
     }
 
     private void SelectExistingUser(UserSearchResultDto user)

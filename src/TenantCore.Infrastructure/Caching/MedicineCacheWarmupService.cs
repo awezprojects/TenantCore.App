@@ -12,16 +12,28 @@ namespace TenantCore.Infrastructure.Caching;
 /// Keeps the system-medicine, medicine-type and dosage-form caches warm for the lifetime of the
 /// process. Runs an initial fetch on startup and refreshes every <see cref="RefreshInterval"/>
 /// after that — cache population never happens on a live request's clock. A failed refresh
-/// leaves the previous snapshot in place and is retried on the next tick; the three caches are
+/// leaves the previous snapshot in place and is retried after a short delay; the three caches are
 /// only swapped in once every query in a cycle has succeeded, so they never disagree.
 /// </summary>
 public sealed class MedicineCacheWarmupService(
     IServiceScopeFactory scopeFactory,
     ILogger<MedicineCacheWarmupService> logger,
-    TimeSpan? startupDelay = null) : BackgroundService
+    TimeSpan? startupDelay = null,
+    TimeSpan? failureRetryDelay = null) : BackgroundService
 {
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(30);
-    private static readonly TimeSpan QueryTimeout = TimeSpan.FromSeconds(30);
+
+    // DEF-IPDC-01: the full system catalogue (~250k rows) can take longer than 30 s to read on a
+    // busy or small server. This runs in the background, off every request's clock, so it gets a
+    // generous timeout. A timed-out warmup used to leave the cache cold for a whole interval.
+    private static readonly TimeSpan QueryTimeout = TimeSpan.FromMinutes(3);
+
+    /// <summary>
+    /// How soon a failed refresh is retried. Requests are served by bounded SQL queries while the
+    /// cache is cold, but they are slower than the snapshot, so it should not wait the full 30
+    /// minutes. Overridable so a test does not have to sit through it.
+    /// </summary>
+    private readonly TimeSpan _failureRetryDelay = failureRetryDelay ?? TimeSpan.FromMinutes(1);
 
     /// <summary>
     /// How long the first fetch waits, so EF migrations and seeding can finish before it competes for
@@ -39,11 +51,11 @@ public sealed class MedicineCacheWarmupService(
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            await RefreshAsync(stoppingToken);
+            var refreshed = await RefreshAsync(stoppingToken);
 
             try
             {
-                await Task.Delay(RefreshInterval, stoppingToken);
+                await Task.Delay(refreshed ? RefreshInterval : _failureRetryDelay, stoppingToken);
             }
             catch (OperationCanceledException)
             {
@@ -52,7 +64,8 @@ public sealed class MedicineCacheWarmupService(
         }
     }
 
-    private async Task RefreshAsync(CancellationToken ct)
+    /// <returns>True when all three caches were swapped in; false when the refresh failed.</returns>
+    private async Task<bool> RefreshAsync(CancellationToken ct)
     {
         try
         {
@@ -96,10 +109,13 @@ public sealed class MedicineCacheWarmupService(
             logger.LogInformation(
                 "Medicine cache refreshed: {SystemMedicines} system medicines, {Types} medicine types, {Forms} dosage forms",
                 systemMedicines.Count, medicineTypes.Count, dosageForms.Count);
+            return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            logger.LogError(ex, "Medicine cache refresh failed — continuing to serve the previous snapshot");
+            logger.LogError(ex, "Medicine cache refresh failed — continuing to serve the previous snapshot; retrying in {RetryDelay}",
+                _failureRetryDelay);
+            return false;
         }
     }
 }

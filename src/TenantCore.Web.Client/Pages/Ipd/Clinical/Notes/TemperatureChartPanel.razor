@@ -1,0 +1,159 @@
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+@inject IIpdNotesApiClient NotesClient
+@inject IObstetricApiClient ObstetricClient
+@inject IToastService Toast
+
+@* ipd-clinical-flow (spec §3): temperature chart (°F) — kept separate from the monitoring chart
+   (confirmed decision). The trend is drawn from the cached rows, no extra request. *@
+
+<div class="np-head">
+    <div class="np-title">Temperature chart</div>
+    @if (Context.NurseCanWrite)
+    {
+        <button class="opd-btn-primary" @onclick="OpenNew">+ Add reading</button>
+    }
+</div>
+
+@if (_rows.Count >= 2)
+{
+    <div style="margin-bottom:12px;max-width:640px;">
+        <VitalTrendChart Title="Temperature" Icon="🌡" Unit="°F" Series="Series" />
+    </div>
+}
+
+<div class="opd-table-card">
+    <table class="opd-table">
+        <thead><tr><th style="width:160px;">Date &amp; time</th><th>Temperature (°F)</th><th>Sister</th><th style="width:130px;">Entered by</th><th style="width:130px;"></th></tr></thead>
+        <tbody>
+            @if (_loading) { <tr><td colspan="5" class="opd-empty">Loading…</td></tr> }
+            else if (_rows.Count == 0) { <tr><td colspan="5" class="opd-empty">No readings yet.</td></tr> }
+            else
+            {
+                @foreach (var row in _rows.OrderByDescending(r => r.RecordedAt))
+                {
+                    <tr>
+                        <td>@DateTimeHelper.ToLocalString(row.RecordedAt)</td>
+                        <td style="font-weight:700;@(row.TemperatureF >= 100.4m ? "color:#DC2626;" : "")">@row.TemperatureF.ToString("0.0")</td>
+                        <td>@row.SisterName</td>
+                        <td style="font-size:11px;color:#64748B;">@row.RecordedByName</td>
+                        <td>
+                            @if (Context.NurseCanWrite)
+                            {
+                                <button class="opd-btn" @onclick="() => OpenEdit(row)">Edit</button>
+                                <button class="opd-btn delete-btn" @onclick="() => _confirmDelete = row">Delete</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            }
+        </tbody>
+    </table>
+</div>
+
+<AppModal Visible="_editing" VisibleChanged="v => _editing = v" Title="@(_editId is null ? "Add temperature" : "Edit temperature")">
+    <ChildContent>
+    <div class="np-form">
+        <label><span>Date &amp; time</span><input type="datetime-local" class="opd-search-input" @bind="_recordedLocal" /></label>
+        <label><span>Temperature (°F)</span><input type="number" step="0.1" min="90" max="110" class="opd-search-input" @bind="_temperature" /></label>
+        <label class="np-wide"><span>Sister</span>
+            <input class="opd-search-input" maxlength="150" list="tc-sisters" @bind="_sister" />
+            <datalist id="tc-sisters">@foreach (var s in Context.SisterSuggestions()) { <option value="@s"></option> }</datalist>
+        </label>
+    </div>
+    </ChildContent>
+    <Footer>
+        <button class="opd-btn" @onclick="() => _editing = false">Cancel</button>
+        <button class="opd-btn-primary" disabled="@_saving" @onclick="SaveAsync">@(_saving ? "Saving…" : "Save")</button>
+    </Footer>
+</AppModal>
+
+<ConfirmDialog Visible="@(_confirmDelete is not null)" Title="Delete reading" IsBusy="_saving"
+               OnConfirm="DeleteAsync" OnCancel="() => _confirmDelete = null">
+    <p>Delete this temperature reading? It is hidden from the chart and prints, but kept in the audit trail.</p>
+</ConfirmDialog>
+
+@code {
+    [Parameter, EditorRequired] public IpdNotesContext Context { get; set; } = default!;
+
+    private List<IpdTemperatureEntryDto> _rows = [];
+    private bool _loading = true, _saving, _editing;
+    private Guid? _editId;
+    private DateTime _recordedLocal;
+    private decimal? _temperature;
+    private string? _sister;
+    private IpdTemperatureEntryDto? _confirmDelete;
+
+    private List<VitalTrendChart.ChartSeries> Series =>
+    [
+        new("Temp", "#DC2626", _rows.OrderBy(r => r.RecordedAt)
+            .Select(r => (IpdNotesContext.ToLocalInput(r.RecordedAt), (double)r.TemperatureF)).ToList())
+    ];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await NotesClient.GetTemperatureEntriesAsync(Context.IpdRegistrationId);
+        if (response.Success && response.Data is not null) _rows = response.Data.ToList();
+        else Toast.ShowError(response.Message ?? "The temperature chart could not be loaded.");
+        _loading = false;
+    }
+
+    private void OpenNew()
+    {
+        _editId = null;
+        _recordedLocal = IpdNotesContext.NowLocalForInput();
+        _temperature = null;
+        _sister = Context.CurrentUserName;
+        _editing = true;
+    }
+
+    private void OpenEdit(IpdTemperatureEntryDto row)
+    {
+        _editId = row.Id;
+        _recordedLocal = IpdNotesContext.ToLocalInput(row.RecordedAt);
+        _temperature = row.TemperatureF;
+        _sister = row.SisterName;
+        _editing = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_temperature is not { } temp || string.IsNullOrWhiteSpace(_sister))
+        {
+            Toast.ShowWarning("Temperature and sister are required.");
+            return;
+        }
+
+        _saving = true;
+        var request = new SaveIpdTemperatureEntryRequest(_recordedLocal.ToUniversalTime(), _sister.Trim(), temp);
+        var response = _editId is { } id
+            ? await NotesClient.UpdateTemperatureEntryAsync(Context.IpdRegistrationId, id, request)
+            : await NotesClient.CreateTemperatureEntryAsync(Context.IpdRegistrationId, request);
+        _saving = false;
+
+        if (!response.Success || response.Data is null)
+        {
+            Toast.ShowError(response.Message ?? "The reading could not be saved.");
+            return;
+        }
+
+        _rows.RemoveAll(r => r.Id == response.Data.Id);
+        _rows.Add(response.Data);
+        _editing = false;
+        Toast.ShowSuccess("Temperature saved.");
+        await Context.RememberAsync(ObstetricClient, HistoryItemType.Sister, _sister);
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_confirmDelete is null) return;
+        var row = _confirmDelete;
+        _saving = true;
+        var response = await NotesClient.DeleteTemperatureEntryAsync(Context.IpdRegistrationId, row.Id);
+        _saving = false;
+        _confirmDelete = null;
+
+        if (response.Success) { _rows.RemoveAll(r => r.Id == row.Id); Toast.ShowSuccess("Reading deleted."); }
+        else Toast.ShowError(response.Message ?? "The reading could not be deleted.");
+    }
+}
