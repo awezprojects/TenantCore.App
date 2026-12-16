@@ -192,4 +192,34 @@ public class AuthStateService
             TenantCore.Shared.Authorization.AppRoles.ClinicalRoles
                 .Contains(r, StringComparer.OrdinalIgnoreCase));
     }
+
+    /// <summary>
+    /// ipd-clinical-flow: true if the user may write nursing notes, vitals and the drug chart
+    /// for the clinic (Nurse, Doctor, Clinic Admin, Clinic Manager, System Admin) — mirrors the
+    /// server's RequireNursing policy, used only to hide controls the API would reject.
+    /// </summary>
+    public bool IsNursing(Guid applicationId)
+    {
+        var roles = GetRolesForApplication(applicationId);
+        return roles.Any(r =>
+            TenantCore.Shared.Authorization.AppRoles.NursingRoles
+                .Contains(r, StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// ipd-clinical-flow: true if the user may read/print IPD clinical data (nursing roles plus
+    /// Receptionist) — mirrors the server's RequireIpdCareTeam policy.
+    /// </summary>
+    public bool IsIpdCareTeam(Guid applicationId)
+    {
+        var roles = GetRolesForApplication(applicationId);
+        return roles.Any(r =>
+            TenantCore.Shared.Authorization.AppRoles.IpdCareTeamRoles
+                .Contains(r, StringComparer.OrdinalIgnoreCase));
+    }
+
+    /// <summary>ipd-clinical-flow: true if the user holds the Nurse role in the clinic.</summary>
+    public bool IsNurse(Guid applicationId)
+        => GetRolesForApplication(applicationId).Any(r =>
+            r.Equals(TenantCore.Shared.Authorization.AppRoles.Nurse, StringComparison.OrdinalIgnoreCase));
 }

@@ -81,4 +81,14 @@ public class ClinicFeatureFlags : BaseEntity
         IpdCancelWindowMinutes = Math.Max(0, ipdCancelWindowMinutes);
         SetUpdatedAt();
     }
+
+    // ipd-clinical-flow Q1: which sections the IPD discharge pack ticks by default for this
+    // clinic. Stored as a DischargePackSections bit set; defaults to the spec's suggestion.
+    public DischargePackSections DischargePackDefaultSections { get; private set; } = DischargePackSections.Default;
+
+    public void UpdateDischargePackDefaults(DischargePackSections sections)
+    {
+        DischargePackDefaultSections = sections & DischargePackSections.All;
+        SetUpdatedAt();
+    }
 }

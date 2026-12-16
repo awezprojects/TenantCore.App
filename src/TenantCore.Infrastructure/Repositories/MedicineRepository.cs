@@ -73,8 +73,12 @@ public class MedicineRepository(ClinicDbContext dbContext)
             .Take(batchSize)
             .ToListAsync(ct);
 
+    // Index-backed (IX_Medicines_Name, LIKE 'x%') and bounded by TOP(limit): the cold-cache path of
+    // CachedMedicineRepository (DEF-IPDC-01). Same includes as the cached snapshot, so the DTO matches.
     public async Task<IEnumerable<Medicine>> GetByNamePrefixAsync(string name, Guid applicationId, int limit = 5, CancellationToken ct = default)
         => await DbSet
+            .AsNoTracking()
+            .Include(m => m.MedicineType)
             .Include(m => m.DosageForm)
             .Where(m => m.IsActive && m.Name.StartsWith(name) && (m.ApplicationId == null || m.ApplicationId == applicationId))
             .OrderBy(m => m.Name)

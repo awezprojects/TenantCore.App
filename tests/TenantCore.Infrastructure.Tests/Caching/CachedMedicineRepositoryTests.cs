@@ -145,4 +145,52 @@ public class CachedMedicineRepositoryTests : IDisposable
 
         results.Select(m => m.Name).Should().BeEquivalentTo(["Paracetamol500", "Paracetamol650"]);
     }
+
+    // DEF-IPDC-01: a cold cache used to load the entire system catalogue inside the request (500 on
+    // timeout). It must now run the bounded prefix query and leave the cache to the warmup service.
+    [Fact]
+    public async Task GetByNamePrefixAsync_ColdCache_RunsBoundedQuery_AndNeverWarmsTheCache()
+    {
+        var clinicId = Guid.NewGuid();
+        var otherClinic = Guid.NewGuid();
+        _dbContext.Set<Medicine>().Add(CreateMedicine("Dolo 650", applicationId: null));
+        _dbContext.Set<Medicine>().Add(CreateMedicine("Dolo 500", applicationId: null));
+        _dbContext.Set<Medicine>().Add(CreateMedicine("Dolo 250", applicationId: clinicId));
+        _dbContext.Set<Medicine>().Add(CreateMedicine("Dolo Other Clinic", applicationId: otherClinic));
+        _dbContext.Set<Medicine>().Add(CreateMedicine("Paracetamol", applicationId: null));
+        await _dbContext.SaveChangesAsync();
+
+        _cache.Current.Should().BeNull();
+
+        var results = (await _sut.GetByNamePrefixAsync("Dolo", clinicId, limit: 2)).ToList();
+
+        results.Select(m => m.Name).Should().Equal("Dolo 250", "Dolo 500");
+        _cache.Current.Should().BeNull("only MedicineCacheWarmupService ever fills the cache");
+    }
+
+    [Fact]
+    public async Task GetByNamePrefixAsync_ColdCache_NeverReturnsAnotherClinicsOwnMedicine()
+    {
+        var clinicId = Guid.NewGuid();
+        _dbContext.Set<Medicine>().Add(CreateMedicine("Dolo Other Clinic", applicationId: Guid.NewGuid()));
+        await _dbContext.SaveChangesAsync();
+
+        var results = await _sut.GetByNamePrefixAsync("Dolo", clinicId, limit: 8);
+
+        results.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task GetByIdWithTypeAsync_ColdCache_ReadsTheRowLive()
+    {
+        var med = CreateMedicine("Paracetamol", applicationId: null);
+        _dbContext.Set<Medicine>().Add(med);
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _sut.GetByIdWithTypeAsync(med.Id);
+
+        result.Should().NotBeNull();
+        result!.Id.Should().Be(med.Id);
+        _cache.Current.Should().BeNull();
+    }
 }

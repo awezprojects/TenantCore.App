@@ -1,0 +1,235 @@
+@page "/ipd/discharge-pack-print"
+@layout PrintLayout
+@inject IIpdClinicalApiClient IpdClinicalClient
+@inject IApplicationApiClient AppClient
+@inject IPrescriptionApiClient PrescriptionClient
+@inject ClinicContextService ClinicContext
+@inject AuthStateService AuthState
+@inject IJSRuntime JS
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+
+<PageTitle>Discharge pack - CloudClinic</PageTitle>
+
+@* ipd-clinical-flow (spec §4/§9.4): the card plus the selected notes and charts, from ONE
+   request (rule 7). Each section starts on its own page when printed. *@
+
+<style>
+    .dp-bg { background:#F1F5F9; min-height:100vh; padding:24px; }
+    .dp-bar { max-width:820px; margin:0 auto 14px; display:flex; gap:10px; }
+    .dp-btn { padding:8px 16px; border-radius:8px; border:none; color:#fff; cursor:pointer; font-size:12px; font-weight:700; }
+    .dp-sheet { background:#fff; max-width:820px; margin:0 auto 16px; padding:28px 34px; border-radius:12px; box-shadow:0 4px 16px rgba(15,23,42,0.08);
+                font-family:'Segoe UI',Arial,sans-serif; color:#0F172A; font-size:12px; }
+    .dp-h { font-size:15px; font-weight:800; border-bottom:2px solid #0F172A; padding-bottom:6px; margin-bottom:10px; }
+    .dp-t { width:100%; border-collapse:collapse; }
+    .dp-t th, .dp-t td { border:1px solid #CBD5E1; padding:4px 6px; text-align:left; vertical-align:top; }
+    .dp-t th { background:#F8FAFC; }
+    @@media print {
+        .no-print { display:none !important; }
+        .dp-bg { background:#fff !important; padding:0 !important; }
+        .dp-sheet { box-shadow:none !important; border-radius:0 !important; max-width:none !important; margin:0 !important; page-break-after:always; }
+        .dp-sheet:last-child { page-break-after:auto; }
+    }
+</style>
+
+<div class="dp-bg">
+    <div class="dp-bar no-print">
+        <button class="dp-btn" style="background:#EF4444;" @onclick='async () => await JS.InvokeVoidAsync("window.close")'>✕ Close</button>
+        <button class="dp-btn" style="background:#1E3A5F;" @onclick='async () => await JS.InvokeVoidAsync("window.print")' disabled="@(_pack is null)">🖨️ Print</button>
+    </div>
+
+    @if (_loading)
+    {
+        <div class="dp-sheet" style="text-align:center;color:#64748B;">Preparing the discharge pack…</div>
+    }
+    else if (_pack is null)
+    {
+        <div class="dp-sheet" style="text-align:center;color:#B91C1C;">@(_error ?? "The discharge pack could not be loaded.")</div>
+    }
+    else
+    {
+        @if (_pack.Card is not null)
+        {
+            <div class="dp-sheet">
+                <DischargeCardView Card="_pack.Card" Clinic="_clinic" FallbackClinicName="@ClinicContext.SelectedApplicationName"
+                                   HideLetterheadOnPrint="@(_config?.HideClinicHeader == true)" />
+            </div>
+        }
+        else if (_pack.Sections.HasFlag(DischargePackSections.Card))
+        {
+            <div class="dp-sheet" style="color:#64748B;">No clinical record has been saved yet, so there is no discharge card.</div>
+        }
+
+        @if (_pack.ClinicalNotes.Count > 0)
+        {
+            <div class="dp-sheet">
+                <div class="dp-h">Progress notes</div>
+                <table class="dp-t">
+                    <tr><th style="width:120px;">Date</th><th>Seen by</th><th>Vitals</th><th>Findings &amp; lists</th></tr>
+                    @foreach (var n in _pack.ClinicalNotes)
+                    {
+                        <tr>
+                            <td>@DateTimeHelper.ToLocalString(n.RecordedAt)</td>
+                            <td>@n.SeenByDoctorName</td>
+                            <td>@Vitals(n.TemperatureF, n.PulsePerMin, n.BpSystolic, n.BpDiastolic, n.Spo2Percent)</td>
+                            <td>
+                                @if (!string.IsNullOrWhiteSpace(n.GeneralCondition)) { <div>GC: @n.GeneralCondition</div> }
+                                @if (!string.IsNullOrWhiteSpace(n.Cvs) || !string.IsNullOrWhiteSpace(n.Rs)) { <div>CVS: @n.Cvs · RS: @n.Rs</div> }
+                                @foreach (var g in n.Items.GroupBy(i => i.Section)) { <div>@HistoryItemTypeLabels.Label(g.Key): @string.Join("; ", g.Select(i => i.Value))</div> }
+                            </td>
+                        </tr>
+                    }
+                </table>
+            </div>
+        }
+
+        @if (_pack.Procedures.Count > 0)
+        {
+            <div class="dp-sheet">
+                <div class="dp-h">Procedure record</div>
+                @foreach (var p in _pack.Procedures)
+                {
+                    <div style="margin-bottom:8px;">
+                        <b>@DateTimeHelper.ToLocalString(p.RecordedAt)</b>
+                        @foreach (var g in p.Items.GroupBy(i => i.Section)) { <div>@HistoryItemTypeLabels.Label(g.Key): @string.Join(", ", g.Select(i => i.Value))</div> }
+                        @if (!string.IsNullOrWhiteSpace(p.Notes)) { <div style="white-space:pre-wrap;">@p.Notes</div> }
+                    </div>
+                }
+            </div>
+        }
+
+        @if (_pack.Investigations.Count > 0 && _pack.Card is null)
+        {
+            @* When the card is printed it already carries the investigation values (spec §4). *@
+            <div class="dp-sheet">
+                <div class="dp-h">Investigation values</div>
+                <InvestigationTable Sets="_pack.Investigations" />
+            </div>
+        }
+
+        @if (_pack.PvNotes.Count > 0)
+        {
+            <div class="dp-sheet">
+                <div class="dp-h">PV notes</div>
+                <table class="dp-t">
+                    <tr><th style="width:120px;">Date</th><th>Done by</th><th>Os</th><th>Effacement</th><th>Station</th><th>Presentation</th><th>Membranes</th><th>Others</th></tr>
+                    @foreach (var p in _pack.PvNotes)
+                    {
+                        <tr><td>@DateTimeHelper.ToLocalString(p.RecordedAt)</td><td>@p.DoneByName</td><td>@p.CervicalOs</td><td>@p.Effacement</td><td>@p.Station</td><td>@p.Presentation</td><td>@p.Membranes</td><td>@p.Others</td></tr>
+                    }
+                </table>
+            </div>
+        }
+
+        @if (_pack.NursingNotes.Count > 0)
+        {
+            <div class="dp-sheet">
+                <div class="dp-h">Nurse notes</div>
+                <table class="dp-t">
+                    <tr><th style="width:120px;">Date</th><th style="width:140px;">Sister</th><th>Note / procedure</th></tr>
+                    @foreach (var n in _pack.NursingNotes) { <tr><td>@DateTimeHelper.ToLocalString(n.RecordedAt)</td><td>@n.SisterName</td><td style="white-space:pre-wrap;">@n.Note</td></tr> }
+                </table>
+            </div>
+        }
+
+        @if (_pack.TemperatureEntries.Count > 0)
+        {
+            <div class="dp-sheet">
+                <div class="dp-h">Temperature chart (°F)</div>
+                <table class="dp-t">
+                    <tr><th>Date</th><th>Temperature</th><th>Sister</th></tr>
+                    @foreach (var t in _pack.TemperatureEntries) { <tr><td>@DateTimeHelper.ToLocalString(t.RecordedAt)</td><td>@t.TemperatureF.ToString("0.0")</td><td>@t.SisterName</td></tr> }
+                </table>
+            </div>
+        }
+
+        @if (_pack.MonitoringEntries.Count > 0)
+        {
+            <div class="dp-sheet">
+                <div class="dp-h">Monitoring chart</div>
+                <table class="dp-t">
+                    <tr><th>Date</th><th>BP</th><th>Pulse</th><th>Bleeding</th><th>Urine (ml)</th><th>SpO2</th><th>Other</th><th>Sister</th></tr>
+                    @foreach (var m in _pack.MonitoringEntries)
+                    {
+                        <tr><td>@DateTimeHelper.ToLocalString(m.RecordedAt)</td><td>@m.BpSystolic/@m.BpDiastolic</td><td>@m.PulsePerMin</td><td>@m.Bleeding</td><td>@m.UrineOutputMl</td><td>@m.Spo2Percent</td><td>@m.Other</td><td>@m.SisterName</td></tr>
+                    }
+                </table>
+            </div>
+        }
+
+        @if (_pack.DrugChart.Count > 0)
+        {
+            <div class="dp-sheet">
+                <div class="dp-h">Drug chart</div>
+                <table class="dp-t">
+                    <tr><th>Date</th><th>Drug</th><th>Dose</th><th>Route</th><th>Sister</th></tr>
+                    @foreach (var d in _pack.DrugChart) { <tr><td>@DateTimeHelper.ToLocalString(d.RecordedAt)</td><td>@d.DrugName</td><td>@d.Dose</td><td>@d.Route</td><td>@d.SisterName</td></tr> }
+                </table>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [SupplyParameterFromQuery] public string? Id { get; set; }
+    [SupplyParameterFromQuery] public int? Sections { get; set; }
+    [SupplyParameterFromQuery] public string? From { get; set; }
+    [SupplyParameterFromQuery] public string? To { get; set; }
+
+    private IpdDischargePackDto? _pack;
+    private ApplicationResponseDto? _clinic;
+    private PrescriptionConfigDto? _config;
+    private bool _loading = true;
+    private string? _error;
+
+    private static string Vitals(decimal? t, int? p, int? sys, int? dia, int? spo2) => string.Join(" · ", new[]
+    {
+        t is null ? null : $"T {t:0.0}°F",
+        p is null ? null : $"P {p}",
+        sys is null && dia is null ? null : $"BP {sys}/{dia}",
+        spo2 is null ? null : $"SpO2 {spo2}%"
+    }.Where(s => s is not null));
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        if (!Guid.TryParse(Id, out var id))
+        {
+            _error = "No admission was specified.";
+            _loading = false;
+            StateHasChanged();
+            return;
+        }
+
+        try
+        {
+            await AuthState.InitializeAsync();
+            await ClinicContext.InitializeAsync();
+
+            // Local calendar days → UTC range [from 00:00, to+1 00:00).
+            DateTime? fromUtc = DateTime.TryParse(From, out var f) ? f.Date.ToUniversalTime() : null;
+            DateTime? toUtc = DateTime.TryParse(To, out var t) ? t.Date.AddDays(1).ToUniversalTime() : null;
+            var sections = (DischargePackSections)(Sections ?? (int)DischargePackSections.Default);
+
+            var packTask = IpdClinicalClient.GetDischargePackAsync(id, sections, fromUtc, toUtc);
+            var configTask = PrescriptionClient.GetPrescriptionConfigAsync();
+            var clinicTask = ClinicContext.SelectedApplicationId == Guid.Empty
+                ? Task.FromResult(new ApiResponse<ApplicationResponseDto> { Success = false })
+                : AppClient.GetApplicationByIdAsync(ClinicContext.SelectedApplicationId);
+            await Task.WhenAll(packTask, configTask, clinicTask);
+
+            var pack = await packTask;
+            if (pack.Success) _pack = pack.Data; else _error = pack.Message;
+            var config = await configTask;
+            if (config.Success) _config = config.Data;
+            var clinic = await clinicTask;
+            if (clinic.Success) _clinic = clinic.Data;
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+}

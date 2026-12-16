@@ -1,0 +1,181 @@
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+@inject IIpdNotesApiClient NotesClient
+@inject IToastService Toast
+
+@* ipd-clinical-flow (spec §3 "Investigations"): one stored row per value; values entered together
+   form a set (one column in the grid). The grid is built from the cached sets — no extra fetch. *@
+
+<div class="np-head">
+    <div class="np-title">Investigations</div>
+    @if (Context.DoctorCanWrite)
+    {
+        <button class="opd-btn-primary" @onclick="OpenNew">+ Add results</button>
+    }
+</div>
+
+@if (_loading)
+{
+    <div class="opd-empty" style="padding:20px 0;">Loading…</div>
+}
+else if (_sets.Count == 0)
+{
+    <div class="opd-empty" style="padding:20px 0;">No investigation results yet.</div>
+}
+else
+{
+    var sets = _sets.OrderBy(s => s.RecordedAt).ToList();
+    var tests = sets.SelectMany(s => s.Values).Select(v => (v.TestCode, v.TestName)).Distinct()
+        .OrderBy(t => LabTestCatalogue.Order(t.TestCode)).ThenBy(t => t.TestName).ToList();
+    <div class="opd-table-card" style="overflow-x:auto;">
+        <table class="opd-table">
+            <thead>
+                <tr>
+                    <th>Test</th>
+                    @foreach (var s in sets)
+                    {
+                        <th style="white-space:nowrap;">
+                            @DateTimeHelper.ToLocalString(s.RecordedAt, "dd MMM HH:mm")
+                            @if (Context.DoctorCanWrite)
+                            {
+                                <div style="display:flex;gap:4px;margin-top:4px;">
+                                    <button class="opd-btn" style="padding:2px 8px;font-size:11px;" @onclick="() => OpenEdit(s)">Edit</button>
+                                    <button class="opd-btn delete-btn" style="padding:2px 8px;font-size:11px;" @onclick="() => _confirmDelete = s">Delete</button>
+                                </div>
+                            }
+                        </th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var t in tests)
+                {
+                    <tr>
+                        <td style="font-weight:600;">@t.TestName</td>
+                        @foreach (var s in sets)
+                        {
+                            var v = s.Values.FirstOrDefault(x => x.TestCode == t.TestCode && x.TestName == t.TestName);
+                            <td>@(v is null ? "" : LabValueText.Format(v.Value, v.Unit))</td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+<AppModal Visible="_editing" VisibleChanged="v => _editing = v" Title="@(_editSetId is null ? "Add investigation results" : "Edit investigation results")" Size="xl">
+    <ChildContent>
+        <div class="np-form" style="margin-bottom:12px;">
+            <label><span>Date &amp; time (sample / report)</span><input type="datetime-local" class="opd-search-input" @bind="_recordedLocal" /></label>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:10px;">
+            @foreach (var test in LabTestCatalogue.All.Where(t => t.Code != LabTestCode.Other))
+            {
+                var code = test.Code;
+                <label style="display:flex;flex-direction:column;gap:3px;font-size:12px;color:#475569;font-weight:600;">
+                    <span>@test.Name @(test.Unit is null ? "" : $"({test.Unit})")</span>
+                    <input class="opd-search-input" maxlength="100" value="@_values.GetValueOrDefault(code)"
+                           @onchange="e => _values[code] = e.Value?.ToString() ?? string.Empty" />
+                </label>
+            }
+        </div>
+        <div style="margin-top:12px;font-size:12px;font-weight:700;color:#475569;">Other tests</div>
+        @for (var i = 0; i < _others.Count; i++)
+        {
+            var idx = i;
+            <div style="display:flex;gap:8px;margin-top:6px;">
+                <input class="opd-search-input" maxlength="100" placeholder="Test name" value="@_others[idx].Name" @onchange="e => _others[idx] = _others[idx] with { Name = e.Value?.ToString() ?? string.Empty }" />
+                <input class="opd-search-input" maxlength="100" placeholder="Result" value="@_others[idx].Value" @onchange="e => _others[idx] = _others[idx] with { Value = e.Value?.ToString() ?? string.Empty }" />
+                <button class="opd-btn delete-btn" @onclick="() => _others.RemoveAt(idx)">✕</button>
+            </div>
+        }
+        <button class="opd-btn" style="margin-top:8px;" @onclick='() => _others.Add(new OtherTest("", ""))'>+ Other test</button>
+    </ChildContent>
+    <Footer>
+        <button class="opd-btn" @onclick="() => _editing = false">Cancel</button>
+        <button class="opd-btn-primary" disabled="@_saving" @onclick="SaveAsync">@(_saving ? "Saving…" : "Save")</button>
+    </Footer>
+</AppModal>
+
+<ConfirmDialog Visible="@(_confirmDelete is not null)" Title="Delete results" IsBusy="_saving"
+               OnConfirm="DeleteAsync" OnCancel="() => _confirmDelete = null">
+    <p>Delete the results recorded @(_confirmDelete is null ? "" : DateTimeHelper.ToLocalString(_confirmDelete.RecordedAt))? They are hidden from the record and prints, but kept in the audit trail.</p>
+</ConfirmDialog>
+
+@code {
+    [Parameter, EditorRequired] public IpdNotesContext Context { get; set; } = default!;
+
+    private sealed record OtherTest(string Name, string Value);
+
+    private List<IpdLabResultSetDto> _sets = [];
+    private readonly Dictionary<LabTestCode, string> _values = [];
+    private List<OtherTest> _others = [];
+    private bool _loading = true, _saving, _editing;
+    private Guid? _editSetId;
+    private DateTime _recordedLocal;
+    private IpdLabResultSetDto? _confirmDelete;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await NotesClient.GetLabResultSetsAsync(Context.IpdRegistrationId);
+        if (response.Success && response.Data is not null) _sets = response.Data.ToList();
+        else Toast.ShowError(response.Message ?? "Investigation results could not be loaded.");
+        _loading = false;
+    }
+
+    private void OpenNew()
+    {
+        _editSetId = null;
+        _recordedLocal = IpdNotesContext.NowLocalForInput();
+        _values.Clear();
+        _others = [];
+        _editing = true;
+    }
+
+    private void OpenEdit(IpdLabResultSetDto set)
+    {
+        _editSetId = set.ResultSetId;
+        _recordedLocal = IpdNotesContext.ToLocalInput(set.RecordedAt);
+        _values.Clear();
+        foreach (var v in set.Values.Where(v => v.TestCode != LabTestCode.Other)) _values[v.TestCode] = v.Value;
+        _others = set.Values.Where(v => v.TestCode == LabTestCode.Other).Select(v => new OtherTest(v.TestName, v.Value)).ToList();
+        _editing = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        var values = _values.Where(kv => !string.IsNullOrWhiteSpace(kv.Value))
+            .Select(kv => new SaveIpdLabResultValue(kv.Key, null, kv.Value.Trim()))
+            .Concat(_others.Where(o => !string.IsNullOrWhiteSpace(o.Value))
+                .Select(o => new SaveIpdLabResultValue(LabTestCode.Other, o.Name.Trim(), o.Value.Trim())))
+            .ToList();
+        if (values.Count == 0) { Toast.ShowWarning("Enter at least one result."); return; }
+
+        _saving = true;
+        var request = new SaveIpdLabResultSetRequest(_recordedLocal.ToUniversalTime(), values);
+        var response = _editSetId is { } id
+            ? await NotesClient.ReplaceLabResultSetAsync(Context.IpdRegistrationId, id, request)
+            : await NotesClient.CreateLabResultSetAsync(Context.IpdRegistrationId, request);
+        _saving = false;
+
+        if (!response.Success || response.Data is null) { Toast.ShowError(response.Message ?? "The results could not be saved."); return; }
+
+        _sets.RemoveAll(s => s.ResultSetId == response.Data.ResultSetId);
+        _sets.Add(response.Data);
+        _editing = false;
+        Toast.ShowSuccess("Results saved.");
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_confirmDelete is null) return;
+        var set = _confirmDelete;
+        _saving = true;
+        var response = await NotesClient.DeleteLabResultSetAsync(Context.IpdRegistrationId, set.ResultSetId);
+        _saving = false;
+        _confirmDelete = null;
+        if (response.Success) { _sets.RemoveAll(s => s.ResultSetId == set.ResultSetId); Toast.ShowSuccess("Results deleted."); }
+        else Toast.ShowError(response.Message ?? "The results could not be deleted.");
+    }
+}

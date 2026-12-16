@@ -20,4 +20,7 @@ public class HistoryLookupItemRepository(ClinicDbContext dbContext)
         => await DbSet
             .Where(h => h.Type == type && (h.ApplicationId == null || h.ApplicationId == applicationId))
             .FirstOrDefaultAsync(h => h.Value.ToLower() == value.ToLower(), ct);
+
+    public async Task<HistoryLookupItem?> GetClinicOwnedAsync(Guid id, Guid applicationId, CancellationToken ct = default)
+        => await DbSet.FirstOrDefaultAsync(h => h.Id == id && h.ApplicationId == applicationId, ct);
 }

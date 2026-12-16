@@ -40,4 +40,22 @@ public class AzureBlobStorageService : IBlobStorageService
         var blobClient = container.GetBlobClient(blobPath);
         await blobClient.DeleteIfExistsAsync(cancellationToken: ct);
     }
+
+    // ipd-clinical-flow D9: private read for the authenticated document-download endpoint.
+    public async Task<BlobDownload?> OpenReadAsync(string blobPath, CancellationToken ct = default)
+    {
+        var blobClient = _serviceClient.GetBlobContainerClient(_containerName).GetBlobClient(blobPath);
+        try
+        {
+            var result = await blobClient.DownloadStreamingAsync(cancellationToken: ct);
+            var contentType = string.IsNullOrWhiteSpace(result.Value.Details.ContentType)
+                ? "application/octet-stream"
+                : result.Value.Details.ContentType;
+            return new BlobDownload(result.Value.Content, contentType);
+        }
+        catch (Azure.RequestFailedException ex) when (ex.Status == 404)
+        {
+            return null;
+        }
+    }
 }

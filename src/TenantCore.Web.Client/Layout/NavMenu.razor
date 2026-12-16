@@ -26,6 +26,8 @@
         <NavItem Href="/admin/wards"  Icon="🏨" Label="Wards & Rooms"  DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/admin/users"  Icon="👥" Label="User Management" DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/ipd"          Icon="🛏" Label="IPD & Beds"      DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
+        <NavItem Href="/ipd/register" Icon="🩹" Label="IPD Patients"    DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
+        <NavItem Href="/ipd/registers" Icon="📒" Label="IPD Registers"    DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/patients"     Icon="👥" Label="Patients"        DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/medicines"    Icon="💊" Label="Medicines"       DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/medicine-bundles" Icon="📦" Label="Medicine Bundles" DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
@@ -45,6 +47,7 @@
 
         <div style="height:1px;background:rgba(255,255,255,0.08);margin:8px 4px;"></div>
         <NavItem Href="/admin/usg-template"        Icon="🔬" Label="USG Template"   DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
+        <NavItem Href="/settings/clinical-lists"   Icon="🗂️" Label="Clinical Lists" DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/settings/clinic-profile"   Icon="🏥" Label="Clinic Profile"  DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/settings/prescription"     Icon="🖨️" Label="Rx Settings"    DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/settings/feature-flags"    Icon="🚩" Label="Feature Flags"  DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
@@ -52,13 +55,16 @@
     }
     else if (ClinicContext.ActivePanel == "Doctor")
     {
-        @* Doctor panel — no ward management, no IPD & beds *@
+        @* Doctor panel — no ward management, no IPD bed management. IPD Patients (ipd-clinical-flow)
+           is the clinical side only: record, notes, discharge card. *@
         <NavItem Href="/dashboard"     Icon="▦" Label="Dashboard"       DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
 
         <div style="height:1px;background:rgba(255,255,255,0.08);margin:8px 4px;"></div>
 
         <NavItem Href="/opd"           Icon="🩺" Label="My OPD Queue"   DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/prescriptions" Icon="📋" Label="Prescriptions"   DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
+        <NavItem Href="/ipd/register"  Icon="🩹" Label="IPD Patients"    DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
+        <NavItem Href="/ipd/registers"  Icon="📒" Label="IPD Registers"    DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/patients"             Icon="👥" Label="Patients"        DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/patients/edd-overdue" Icon="⏰" Label="EDD Overdue"      DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/medicines"            Icon="💊" Label="Medicines"        DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
@@ -78,6 +84,17 @@
         <NavItem Href="/settings/prescription-template" Icon="🖨️" Label="Print Template" DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/settings/dosage-remarks"        Icon="📝" Label="Dosage Remarks"  DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
     }
+    else if (IsNurseOnly)
+    {
+        @* ipd-clinical-flow D4: a Nurse with no reception role used to fall into the reception
+           menu below and get a 403 on every action. Nurses chart on the IPD clinical pages only. *@
+        <NavItem Href="/ipd/register" Icon="🩹" Label="IPD Patients" DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
+        <NavItem Href="/ipd/registers" Icon="📒" Label="IPD Registers" DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
+
+        <div style="height:1px;background:rgba(255,255,255,0.08);margin:8px 4px;"></div>
+
+        <NavItem Href="/auth/profile" Icon="👤" Label="My Profile" DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
+    }
     else
     {
         <NavItem Href="/dashboard" Icon="▦" Label="Dashboard"    DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
@@ -88,6 +105,9 @@
         <NavItem Href="/patients/edd-overdue" Icon="⏰" Label="EDD Overdue"    DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/opd"                  Icon="🩺" Label="OPD Queue"      DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
         <NavItem Href="/ipd"      Icon="🛏" Label="IPD & Beds"    DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
+        @* Reception reads and prints IPD clinical records (discharge card, certificates). *@
+        <NavItem Href="/ipd/register" Icon="🩹" Label="IPD Patients" DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
+        <NavItem Href="/ipd/registers" Icon="📒" Label="IPD Registers" DrawerOpen="DrawerOpen" CurrentPath="_currentPath" />
 
         @if (FeatureFlagsContext.IsBillingEnabled)
         {
@@ -115,6 +135,12 @@
     [Parameter] public bool DrawerOpen { get; set; } = true;
 
     private string _currentPath = "/dashboard";
+
+    // ipd-clinical-flow D4: Nurse role with no reception role in the selected clinic. Anyone who
+    // also holds a reception role keeps the full reception menu, unchanged.
+    private bool IsNurseOnly =>
+        AuthState.IsNurse(ClinicContext.SelectedApplicationId) &&
+        !AuthState.IsReception(ClinicContext.SelectedApplicationId);
 
     protected override void OnInitialized()
     {

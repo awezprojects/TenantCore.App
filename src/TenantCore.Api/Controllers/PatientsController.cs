@@ -15,6 +15,7 @@ namespace TenantCore.Api.Controllers;
 [Authorize(Policy = AuthPolicies.RequireAuthenticated)]
 public class PatientsController(ISender sender) : ClinicControllerBase
 {
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<PatientDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetAll(
@@ -24,6 +25,7 @@ public class PatientsController(ISender sender) : ClinicControllerBase
         CancellationToken ct = default)
         => Ok(await sender.Send(new GetPatientsQuery(GetApplicationId(), page, pageSize, search, CanViewFullAadhaar()), ct));
 
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(PatientDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]

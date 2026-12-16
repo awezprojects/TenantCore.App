@@ -1,0 +1,90 @@
+@using TenantCore.Web.Client.Pages.Ipd.Clinical.Notes
+
+@* ipd-clinical-flow (spec §3): a sub-tab per note type. A panel is created the first time its
+   sub-tab is opened and then kept alive (hidden), so switching back never re-fetches (rule 7). *@
+
+@if (Context.Locked)
+{
+    <div style="background:#F1F5F9;color:#475569;border-radius:10px;padding:10px 14px;font-size:13px;font-weight:600;margin-bottom:12px;">
+        This admission is locked (clinical record finalized or admission cancelled) — notes are read-only.
+    </div>
+}
+
+<div style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;">
+    @foreach (var (key, label) in SubTabs)
+    {
+        <button class="opd-tab @(_active == key ? "active" : "")" @onclick="() => Open(key)">@label</button>
+    }
+</div>
+
+@if (_visited.Contains("progress"))
+{
+    <div style="@Show("progress")"><ProgressNotesPanel Context="Context" /></div>
+}
+@if (_visited.Contains("nursing"))
+{
+    <div style="@Show("nursing")"><NursingNotesPanel Context="Context" /></div>
+}
+@if (_visited.Contains("temperature"))
+{
+    <div style="@Show("temperature")"><TemperatureChartPanel Context="Context" /></div>
+}
+@if (_visited.Contains("monitoring"))
+{
+    <div style="@Show("monitoring")"><MonitoringChartPanel Context="Context" /></div>
+}
+@if (_visited.Contains("pv"))
+{
+    <div style="@Show("pv")"><PvNotesPanel Context="Context" /></div>
+}
+@if (_visited.Contains("drugs"))
+{
+    <div style="@Show("drugs")"><DrugChartPanel Context="Context" /></div>
+}
+@if (_visited.Contains("lab"))
+{
+    <div style="@Show("lab")"><LabResultsPanel Context="Context" /></div>
+}
+@if (_visited.Contains("procedure"))
+{
+    <div style="@Show("procedure")"><ProcedurePanel Context="Context" /></div>
+}
+@if (_visited.Contains("documents"))
+{
+    <div style="@Show("documents")"><DocumentsPanel Context="Context" /></div>
+}
+
+@code {
+    [Parameter, EditorRequired] public IpdNotesContext Context { get; set; } = default!;
+
+    private static readonly (string Key, string Label)[] SubTabs =
+    [
+        ("progress", "Progress notes"),
+        ("pv", "PV notes"),
+        ("nursing", "Nurse notes"),
+        ("temperature", "Temperature chart"),
+        ("monitoring", "Monitoring chart"),
+        ("drugs", "Drug chart"),
+        ("lab", "Investigations"),
+        ("procedure", "Procedures"),
+        ("documents", "Documents")
+    ];
+
+    private string _active = "progress";
+    private readonly HashSet<string> _visited = [];
+
+    protected override void OnInitialized()
+    {
+        // Nurses chart first; doctors start on their own notes.
+        _active = Context.CanWriteDoctorNotes ? "progress" : "nursing";
+        _visited.Add(_active);
+    }
+
+    private void Open(string key)
+    {
+        _active = key;
+        _visited.Add(key);
+    }
+
+    private string Show(string key) => _active == key ? string.Empty : "display:none;";
+}

@@ -1,6 +1,8 @@
 using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
+using TenantCore.Infrastructure.ExternalServices;
 
 namespace TenantCore.Api.Controllers;
 
@@ -13,18 +15,24 @@ namespace TenantCore.Api.Controllers;
 [ApiController]
 [Route("api/auth")]
 [AllowAnonymous] // Intentional — this controller is a transparent proxy to TenantCore.Auth; auth is enforced there
-public class AuthController(IHttpClientFactory httpClientFactory) : ControllerBase
+public class AuthController(
+    IHttpClientFactory httpClientFactory,
+    IOptions<AuthInternalApiOptions> internalApiOptions) : ControllerBase
 {
+    // DEF-IPDC-10: headers TenantCore.Auth's sign-in rate limiter reads (SignInRateLimitPartition).
+    internal const string ClientIpHeader = "X-Client-IP";
+    internal const string ServiceKeyHeader = "X-Internal-Service-Key";
+
     private readonly HttpClient _authClient = httpClientFactory.CreateClient("AuthApi");
 
     [HttpPost("register")]
     public Task<IActionResult> RegisterAsync() => ForwardAsync(HttpMethod.Post, "api/auth/register");
 
     [HttpPost("login")]
-    public Task<IActionResult> LoginAsync() => ForwardAsync(HttpMethod.Post, "api/auth/login");
+    public Task<IActionResult> LoginAsync() => ForwardAsync(HttpMethod.Post, "api/auth/login", forwardClientIp: true);
 
     [HttpPost("2fa/validate-login")]
-    public Task<IActionResult> ValidateTwoFactorAsync() => ForwardAsync(HttpMethod.Post, "api/auth/2fa/validate-login");
+    public Task<IActionResult> ValidateTwoFactorAsync() => ForwardAsync(HttpMethod.Post, "api/auth/2fa/validate-login", forwardClientIp: true);
 
     [HttpPost("verify-email")]
     public Task<IActionResult> VerifyEmailAsync() => ForwardAsync(HttpMethod.Post, "api/auth/verify-email");
@@ -89,7 +97,7 @@ public class AuthController(IHttpClientFactory httpClientFactory) : ControllerBa
     public Task<IActionResult> GetInvitationInfoAsync(string token) =>
         ForwardAsync(HttpMethod.Get, $"api/auth/invitation/{Uri.EscapeDataString(token)}", includeBody: false);
 
-    private async Task<IActionResult> ForwardAsync(HttpMethod method, string downstreamPath, bool includeBody = true)
+    private async Task<IActionResult> ForwardAsync(HttpMethod method, string downstreamPath, bool includeBody = true, bool forwardClientIp = false)
     {
         var cancellationToken = HttpContext.RequestAborted;
 
@@ -109,6 +117,18 @@ public class AuthController(IHttpClientFactory httpClientFactory) : ControllerBa
             ? incomingCorrId.ToString()
             : HttpContext.TraceIdentifier;
         requestMessage.Headers.TryAddWithoutValidation("X-Correlation-Id", correlationId);
+
+        // DEF-IPDC-10: every login reaches Auth from THIS server, so Auth's per-client sign-in limit
+        // would count all users as one client. Pass the browser's address, together with the shared
+        // internal key that tells Auth this proxy may be trusted with it. The browser's own
+        // X-Client-IP (if any) is never copied, and nothing is sent when no key is configured.
+        var serviceKey = internalApiOptions.Value.ServiceKey;
+        var clientIp = HttpContext.Connection.RemoteIpAddress;
+        if (forwardClientIp && !string.IsNullOrEmpty(serviceKey) && clientIp is not null)
+        {
+            requestMessage.Headers.TryAddWithoutValidation(ClientIpHeader, clientIp.ToString());
+            requestMessage.Headers.TryAddWithoutValidation(ServiceKeyHeader, serviceKey);
+        }
 
         if (includeBody && (Request.ContentLength is null || Request.ContentLength > 0))
         {

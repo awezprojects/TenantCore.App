@@ -98,4 +98,15 @@ public class ObstetricApiClient(HttpClient httpClient, AuthStateService authStat
         }
         catch (Exception ex) { return Fail<HistoryLookupItemDto>(ex.Message); }
     }
+
+    // ipd-clinical-flow D8: Clinic Admin only; the server returns 404 for global defaults.
+    public async Task<ApiResponse> DeleteHistoryLookupItemAsync(Guid id)
+    {
+        try
+        {
+            SetAuth();
+            return await ApiResponseReader.ReadAsync(await httpClient.DeleteAsync($"api/obstetric/history-lookup/{id}"));
+        }
+        catch (Exception ex) { return new ApiResponse { Success = false, Message = ex.Message }; }
+    }
 }

@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using TenantCore.Application.Common;
 using TenantCore.Application.Common.Behaviors;
 using TenantCore.Application.Common.Workflow;
+using TenantCore.Application.Features.IpdClinicalRecords.Services;
 using TenantCore.Application.Features.IpdPayments.Services;
 using TenantCore.Application.Features.Onboarding.Services;
 using TenantCore.Application.Features.Subscriptions.Services;
@@ -53,6 +54,12 @@ public static class DependencyInjection
         // IPD room-charge engine — shared by the live Provisional Bill query and the
         // discharge-time Final Bill finalize command (ipd-billing-deposit-completion).
         services.AddScoped<IIpdBillCalculator, IpdBillCalculator>();
+
+        // ipd-clinical-flow: the single IPD clinical edit-window rule (D6) and the server-side
+        // author-name lookup used by every clinical write (D13).
+        services.AddScoped<IIpdClinicalWriteGuard, IpdClinicalWriteGuard>();
+        services.AddScoped<IIpdAdmissionReadGuard, IpdAdmissionReadGuard>();
+        services.AddScoped<IClinicStaffNameResolver, ClinicStaffNameResolver>();
 
         return services;
     }

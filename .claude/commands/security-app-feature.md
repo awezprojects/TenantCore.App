@@ -1,5 +1,20 @@
 You are performing a security and code quality review of a feature implemented in **TenantCore.App**. $ARGUMENTS is the feature name (matches the folder under `plan/`).
 
+## Who does each step (subagents)
+
+Give every subagent the repo root, this file's path, the step numbers and `$ARGUMENTS`. Subagents don't see this conversation.
+
+| Step | Done by |
+|---|---|
+| 1–4 load, locate files, security checklist, quality scan | **security-reviewer** (read-only) |
+| 5 display findings | **this session** shows the reviewer's findings block as returned |
+| 6 fix-permission gate | **this session**. Stop and wait for the user's choice. |
+| 7 apply approved fixes | **feature-developer**, given exactly the approved finding IDs and their text. Then **security-reviewer** in re-check mode on those IDs. At most 2 rounds. |
+| 8 SECURITY.md | **quick-helper**, given the findings, the checklist table and each ID's status (Fixed / Deferred / Accepted) |
+| 9 output | **this session** |
+
+The steps below are what each subagent follows. If a subagent isn't available in this session, do that step yourself.
+
 ---
 
 ## Step 1 — Load the feature context

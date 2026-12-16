@@ -1,0 +1,320 @@
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+@inject IIpdClinicalApiClient IpdClinicalClient
+@inject IObstetricApiClient ObstetricClient
+@inject IToastService Toast
+
+@* ipd-clinical-flow: the doctor's clinical record (spec §2). Every list is a HistoryChipField
+   over the clinic's master list; a value typed that is not on the list is added to the master
+   only when the record is actually saved with it still selected (same rule as prescriptions). *@
+
+@if (Record.Status == IpdClinicalRecordStatus.Finalized)
+{
+    <div class="cr-banner" style="background:#DCFCE7;color:#166534;">
+        Finalized @(Record.FinalizedAt is DateTime f ? DateTimeHelper.ToLocalString(f) : "") @(string.IsNullOrWhiteSpace(Record.FinalizedByName) ? "" : $"by {Record.FinalizedByName}")
+        — the record is locked. Corrections are added as addenda below.
+    </div>
+}
+else if (!CanEdit)
+{
+    <div class="cr-banner" style="background:#F1F5F9;color:#475569;">Read-only — only doctors can edit the clinical record.</div>
+}
+else if (Record.IsNew)
+{
+    <div class="cr-banner" style="background:#DBEAFE;color:#1E40AF;">
+        New record — prefilled from the active pregnancy and the patient's profile. Review and save.
+    </div>
+}
+
+<div class="cr-card">
+    <div class="cr-card-title">Patient &amp; pregnancy</div>
+    <div class="cr-grid">
+        <label class="cr-field"><span>Age (years)</span>
+            <input type="number" min="0" max="120" class="opd-search-input" @bind="_age" disabled="@ReadOnly" /></label>
+        <label class="cr-field"><span>Husband / relative name</span>
+            <input class="opd-search-input" maxlength="150" @bind="_relativeName" disabled="@ReadOnly" /></label>
+        <label class="cr-field"><span>Relation</span>
+            <input class="opd-search-input" maxlength="50" placeholder="Husband" @bind="_relativeRelation" disabled="@ReadOnly" /></label>
+        <label class="cr-field"><span>LMP</span>
+            <input type="date" class="opd-search-input" @bind="_lmp" disabled="@ReadOnly" /></label>
+        <label class="cr-field"><span>EDD by LMP</span>
+            <input type="date" class="opd-search-input" @bind="_eddByLmp" disabled="@ReadOnly" title="Left blank, it is calculated as LMP + 280 days" /></label>
+        <label class="cr-field"><span>EDD by USG</span>
+            <input type="date" class="opd-search-input" @bind="_eddByUsg" disabled="@ReadOnly" /></label>
+        <label class="cr-field" style="grid-column:span 3;"><span>Menstrual history</span>
+            <input class="opd-search-input" maxlength="256" list="cr-menstrual" @bind="_menstrual" disabled="@ReadOnly" />
+            <datalist id="cr-menstrual">
+                @foreach (var s in Suggestions(HistoryItemType.MenstrualHistory)) { <option value="@s"></option> }
+            </datalist>
+        </label>
+    </div>
+</div>
+
+@foreach (var group in Groups)
+{
+    <div class="cr-card">
+        <div class="cr-card-title">@group.Title</div>
+        <div class="cr-chip-grid">
+            @foreach (var section in group.Sections)
+            {
+                <div class="cr-chip-cell">
+                    <HistoryChipField Icon="" Label="@SectionLabel(section)" Type="section"
+                                      SelectedItems="_items[section]" LookupItems="_lookups"
+                                      OnItemCreated="OnLookupCreated" ReadOnly="ReadOnly" />
+                </div>
+            }
+        </div>
+    </div>
+}
+
+<div class="cr-card">
+    <div class="cr-card-title">Discharge details</div>
+    <div class="cr-grid">
+        <label class="cr-field"><span>Type of discharge</span>
+            <input class="opd-search-input" maxlength="256" list="cr-dischargetype" @bind="_dischargeType" disabled="@ReadOnly" />
+            <datalist id="cr-dischargetype">
+                @foreach (var s in Suggestions(HistoryItemType.DischargeType)) { <option value="@s"></option> }
+            </datalist>
+        </label>
+        <label class="cr-field"><span>Post-natal period</span>
+            <input class="opd-search-input" maxlength="256" placeholder="Uneventful" @bind="_postNatal" disabled="@ReadOnly" /></label>
+        <label class="cr-field"><span>Planned discharge (until discharged)</span>
+            <input type="datetime-local" class="opd-search-input" @bind="_plannedLocal" disabled="@ReadOnly" /></label>
+    </div>
+</div>
+
+@if (!ReadOnly)
+{
+    <div style="display:flex;gap:10px;justify-content:flex-end;align-items:center;margin:8px 0 18px;flex-wrap:wrap;">
+        @if (!CanFinalizeNow)
+        {
+            <span style="font-size:12px;color:#64748B;">@FinalizeHint</span>
+        }
+        <button class="opd-btn" disabled="@(_saving || !CanFinalizeNow)" @onclick="() => _confirmFinalize = true">Finalize…</button>
+        <button class="opd-btn-primary" disabled="@_saving" @onclick="SaveAsync">@(_saving ? "Saving…" : "Save record")</button>
+    </div>
+}
+
+@if (Record.Status == IpdClinicalRecordStatus.Finalized)
+{
+    <div class="cr-card">
+        <div class="cr-card-title">Addenda</div>
+        @if (Record.Addenda.Count == 0)
+        {
+            <div style="font-size:13px;color:#64748B;">No addenda yet.</div>
+        }
+        @foreach (var a in Record.Addenda)
+        {
+            <div style="border-left:3px solid #CBD5E1;padding:4px 10px;margin-bottom:8px;font-size:13px;">
+                <div>@a.Text</div>
+                <div style="font-size:11px;color:#64748B;">@a.AddedByName · @DateTimeHelper.ToLocalString(a.AddedAt)</div>
+            </div>
+        }
+        @if (CanEdit && !IsCancelled)
+        {
+            <textarea class="opd-search-input" style="width:100%;min-height:70px;resize:vertical;" maxlength="2000"
+                      placeholder="Correction or later information…" @bind="_addendumText"></textarea>
+            <div style="text-align:right;margin-top:8px;">
+                <button class="opd-btn-primary" disabled="@(_saving || string.IsNullOrWhiteSpace(_addendumText))" @onclick="AddAddendumAsync">Add addendum</button>
+            </div>
+        }
+    </div>
+}
+
+<ConfirmDialog Visible="_confirmFinalize"
+               Title="Finalize clinical record"
+               ConfirmText="Finalize"
+               BusyText="Finalizing..."
+               IsDangerous="false"
+               IsBusy="_saving"
+               OnConfirm="FinalizeAsync"
+               OnCancel="() => _confirmFinalize = false">
+    <p>Your latest changes are saved first. After finalizing, the record, notes and baby records of this admission are locked — corrections can only be added as addenda. This cannot be undone.</p>
+</ConfirmDialog>
+
+<style>
+    .cr-banner { border-radius:10px; padding:10px 14px; font-size:13px; font-weight:600; margin-bottom:14px; }
+    .cr-card { background:#fff; border:1px solid #E2E8F0; border-radius:12px; padding:16px; margin-bottom:14px; }
+    .cr-card-title { font-weight:800; font-size:14px; color:#0F172A; margin-bottom:12px; }
+    .cr-grid { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:12px; }
+    .cr-field { display:flex; flex-direction:column; gap:4px; font-size:12px; color:#475569; font-weight:600; }
+    .cr-chip-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:16px; }
+    @@media (max-width: 900px) { .cr-grid, .cr-chip-grid { grid-template-columns:1fr; } .cr-field[style] { grid-column:auto !important; } }
+</style>
+
+@code {
+    [Parameter, EditorRequired] public IpdRegistrationDto Registration { get; set; } = default!;
+    [Parameter, EditorRequired] public IpdClinicalRecordDto Record { get; set; } = default!;
+    [Parameter, EditorRequired] public IReadOnlyList<HistoryLookupItemDto> LookupItems { get; set; } = [];
+    [Parameter] public bool CanEdit { get; set; }
+    [Parameter] public EventCallback<IpdClinicalRecordDto> OnRecordChanged { get; set; }
+
+    private sealed record SectionGroup(string Title, HistoryItemType[] Sections);
+
+    // Screen grouping only — the discharge-card print order is decided on the server.
+    private static readonly SectionGroup[] Groups =
+    [
+        new("History", [HistoryItemType.PresentingComplaint, HistoryItemType.PastMedicalHistory,
+                        HistoryItemType.FamilyHistory, HistoryItemType.ObstetricHistory]),
+        new("Findings & instructions", [HistoryItemType.Investigation, HistoryItemType.ClinicalExamination,
+                                        HistoryItemType.Instruction]),
+        new("Diagnosis & treatment", [HistoryItemType.Diagnosis, HistoryItemType.ModeOfDelivery,
+                                      HistoryItemType.ProcedureDone, HistoryItemType.TreatedWith, HistoryItemType.Complication]),
+        new("At discharge", [HistoryItemType.ConditionAtDischarge, HistoryItemType.AdviceOnDischarge])
+    ];
+
+    private IpdClinicalRecordDto? _loadedFrom;
+    private List<HistoryLookupItemDto> _lookups = [];
+    private readonly Dictionary<HistoryItemType, List<string>> _items = [];
+    // Values typed during this session that are not on the master list yet.
+    private readonly List<HistoryLookupItemDto> _pendingLookups = [];
+
+    private int? _age;
+    private string? _relativeName, _relativeRelation, _menstrual, _postNatal, _dischargeType, _addendumText;
+    private DateOnly? _lmp, _eddByLmp, _eddByUsg;
+    private DateTime? _plannedLocal;
+    private bool _saving, _confirmFinalize;
+
+    private bool IsCancelled => Registration.Status == IpdStatus.Cancelled;
+    private bool ReadOnly => !CanEdit || IsCancelled || Record.Status == IpdClinicalRecordStatus.Finalized;
+    private bool HasDiagnosis => _items[HistoryItemType.Diagnosis].Count > 0;
+    private bool CanFinalizeNow => Registration.Status == IpdStatus.Discharged && HasDiagnosis;
+
+    private string FinalizeHint => Registration.Status != IpdStatus.Discharged
+        ? "Finalize becomes available after the patient is discharged."
+        : "Add at least one diagnosis to finalize.";
+
+    protected override void OnParametersSet()
+    {
+        if (_lookups.Count == 0 && LookupItems.Count > 0)
+            _lookups = LookupItems.ToList();
+
+        // Reload local edit state only when the parent hands us a different record (initial
+        // load, or the server's response after save/finalize/addendum).
+        if (ReferenceEquals(_loadedFrom, Record)) return;
+        _loadedFrom = Record;
+
+        _age = Record.PatientAgeYears;
+        _relativeName = Record.RelativeName;
+        _relativeRelation = Record.RelativeRelation;
+        _lmp = Record.Lmp;
+        _eddByLmp = Record.EddByLmp;
+        _eddByUsg = Record.EddByUsg;
+        _menstrual = Record.MenstrualHistory;
+        _postNatal = Record.PostNatalPeriod;
+        _dischargeType = Record.DischargeType;
+        _plannedLocal = Record.PlannedDischargeAt is DateTime p ? DateTime.SpecifyKind(p, DateTimeKind.Utc).ToLocalTime() : null;
+
+        _items.Clear();
+        foreach (var section in Groups.SelectMany(g => g.Sections))
+            _items[section] = Record.Items.Where(i => i.Section == section).OrderBy(i => i.SortOrder).Select(i => i.Value).ToList();
+    }
+
+    private IEnumerable<string> Suggestions(HistoryItemType type) =>
+        _lookups.Where(l => l.Type == type).Select(l => l.Value).Distinct(StringComparer.OrdinalIgnoreCase);
+
+    private static string SectionLabel(HistoryItemType section) => section switch
+    {
+        HistoryItemType.PresentingComplaint => "History (presenting complaints)",
+        _ => HistoryItemTypeLabels.Label(section)
+    };
+
+    private void OnLookupCreated(HistoryLookupItemDto pending)
+    {
+        _lookups.Add(pending);
+        _pendingLookups.Add(pending);
+    }
+
+    private SaveIpdClinicalRecordRequest BuildRequest() => new(
+        PatientAgeYears: _age,
+        RelativeName: _relativeName,
+        RelativeRelation: _relativeRelation,
+        Lmp: _lmp,
+        EddByLmp: _eddByLmp,
+        EddByUsg: _eddByUsg,
+        MenstrualHistory: _menstrual,
+        PostNatalPeriod: _postNatal,
+        DischargeType: _dischargeType,
+        PlannedDischargeAt: _plannedLocal?.ToUniversalTime(),
+        Items: _items.SelectMany(kv => kv.Value.Select(v => new SaveIpdClinicalRecordItem(kv.Key, v))).ToList(),
+        RowVersion: Record.RowVersion);
+
+    private async Task SaveAsync()
+    {
+        _saving = true;
+        var saved = await SaveCoreAsync();
+        _saving = false;
+        if (saved is not null)
+        {
+            Toast.ShowSuccess("Clinical record saved.");
+            await OnRecordChanged.InvokeAsync(saved);
+        }
+    }
+
+    private async Task<IpdClinicalRecordDto?> SaveCoreAsync()
+    {
+        var response = await IpdClinicalClient.SaveClinicalRecordAsync(Registration.Id, BuildRequest());
+        if (!response.Success || response.Data is null)
+        {
+            Toast.ShowError(response.Message ?? "The clinical record could not be saved.");
+            return null;
+        }
+
+        await PersistPendingLookupsAsync();
+        return response.Data;
+    }
+
+    // Best effort — the record is already saved; a master-list write failing must not undo it.
+    private async Task PersistPendingLookupsAsync()
+    {
+        foreach (var pending in _pendingLookups.ToList())
+        {
+            if (!_items.TryGetValue(pending.Type, out var selected) ||
+                !selected.Contains(pending.Value, StringComparer.OrdinalIgnoreCase)) continue;
+
+            var r = await ObstetricClient.AddHistoryLookupItemAsync(new AddHistoryLookupItemDto(pending.Type, pending.Value));
+            if (r.Success) _pendingLookups.Remove(pending);
+        }
+    }
+
+    private async Task FinalizeAsync()
+    {
+        _saving = true;
+        var saved = await SaveCoreAsync();
+        if (saved is null) { _saving = false; _confirmFinalize = false; return; }
+
+        var response = await IpdClinicalClient.FinalizeClinicalRecordAsync(Registration.Id, new FinalizeIpdClinicalRecordRequest(saved.RowVersion));
+        _saving = false;
+        _confirmFinalize = false;
+
+        if (response.Success && response.Data is not null)
+        {
+            Toast.ShowSuccess("Clinical record finalized.");
+            await OnRecordChanged.InvokeAsync(response.Data);
+        }
+        else
+        {
+            Toast.ShowError(response.Message ?? "The clinical record could not be finalized.");
+            await OnRecordChanged.InvokeAsync(saved);
+        }
+    }
+
+    private async Task AddAddendumAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_addendumText)) return;
+        _saving = true;
+        var response = await IpdClinicalClient.AddAddendumAsync(Registration.Id, new AddIpdClinicalRecordAddendumRequest(_addendumText.Trim()));
+        _saving = false;
+
+        if (response.Success && response.Data is not null)
+        {
+            _addendumText = null;
+            Toast.ShowSuccess("Addendum added.");
+            await OnRecordChanged.InvokeAsync(Record with { Addenda = [.. Record.Addenda, response.Data] });
+        }
+        else
+        {
+            Toast.ShowError(response.Message ?? "The addendum could not be added.");
+        }
+    }
+}

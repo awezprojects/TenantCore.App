@@ -1,11 +1,13 @@
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using TenantCore.Application.Features.ClinicSettings;
 using TenantCore.Application.Features.ClinicSettings.Commands;
 using TenantCore.Application.Features.ClinicSettings.Queries;
 using TenantCore.Application.Features.Clinics.Queries;
 using TenantCore.Shared.Authorization;
 using TenantCore.Shared.Dtos;
+using TenantCore.Shared.Dtos.IpdClinical;
 
 namespace TenantCore.Api.Controllers;
 
@@ -49,6 +51,20 @@ public class ClinicSettingsController(ISender sender) : ClinicControllerBase
             GetApplicationId(), dto.PrepaidOpdEnabled, dto.BillingEnabled, dto.IpdRoomBillingCycle, dto.IpdMidStayChargeMode,
             dto.IpdShiftGraceWindowMinutes, dto.IpdShiftGraceRule, dto.IpdManualShiftChargeMode, dto.IpdFullDayShiftRateRule,
             dto.IpdCancelWindowMinutes), ct));
+
+    // ipd-clinical-flow Q1: the clinic's default discharge-pack sections.
+    [HttpGet("discharge-pack-defaults")]
+    [Authorize(Policy = AuthPolicies.RequireIpdCareTeam)]
+    [ProducesResponseType(typeof(DischargePackDefaultsDto), StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetDischargePackDefaults(CancellationToken ct)
+        => Ok(await sender.Send(new GetDischargePackDefaultsQuery(GetApplicationId()), ct));
+
+    [HttpPut("discharge-pack-defaults")]
+    [Authorize(Policy = AuthPolicies.RequireClinicAdmin)]
+    [ProducesResponseType(typeof(DischargePackDefaultsDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> UpdateDischargePackDefaults([FromBody] DischargePackDefaultsDto dto, CancellationToken ct)
+        => Ok(await sender.Send(new UpdateDischargePackDefaultsCommand(GetApplicationId(), dto.Sections), ct));
 
     [HttpGet("states")]
     [ProducesResponseType(typeof(IEnumerable<StateDto>), StatusCodes.Status200OK)]

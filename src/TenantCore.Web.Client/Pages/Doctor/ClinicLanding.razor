@@ -22,6 +22,18 @@
         <div class="auth-spinner" style="width:48px;height:48px;border-width:4px;"></div>
     </div>
 }
+else if (_clinicsLoadFailed)
+{
+    @* FND-SEC-05: a failed load used to show "You're linked with 0 clinics", which looks like the
+       user's memberships are gone. Say what actually happened and let them try again. *@
+    <div style="max-width:520px;margin:60px auto;padding:24px;background:#FEF2F2;border:1px solid #FECACA;border-radius:12px;text-align:center;">
+        <div style="font-size:16px;font-weight:700;color:#991B1B;margin-bottom:6px;">Your clinics could not be loaded</div>
+        <div style="font-size:13px;color:#7F1D1D;margin-bottom:16px;">
+            This is a loading problem, not a change to your clinics. Check your connection and try again.
+        </div>
+        <button class="opd-btn-primary" disabled="@_retrying" @onclick="RetryLoadClinicsAsync">@(_retrying ? "Loading…" : "Try again")</button>
+    </div>
+}
 else
 {
     <div class="cc-fade-in">
@@ -305,6 +317,8 @@ else
 
 @code {
     private bool   _loading        = true;
+    private bool   _clinicsLoadFailed;   // FND-SEC-05
+    private bool   _retrying;
     private string _displayName    = string.Empty;
     private string _primaryRole    = string.Empty;
     private bool   _isDoctor;
@@ -370,9 +384,8 @@ else
         // Use the dashboard endpoint — reads live from DB so newly created clinics appear
         // immediately without needing a token refresh.
         var dashResult = await AppApi.GetClinicDashboardAsync();
-        if (!dashResult.Success || dashResult.Data == null) return;
-
-        var clinics = dashResult.Data;
+        _clinicsLoadFailed = !dashResult.Success || dashResult.Data is null;
+        if (!dashResult.Success || dashResult.Data is not { } clinics) return;
 
         for (var i = 0; i < clinics.Count; i++)
             _colorMap[clinics[i].ApplicationId] = Colors[i % Colors.Length];
@@ -413,6 +426,15 @@ else
         _totalPendingRx = _clinics.Sum(c => c.PendingRx  ?? 0);
     }
 
+    private async Task RetryLoadClinicsAsync()
+    {
+        _retrying = true;
+        _clinics = [];
+        await LoadClinicsAsync(AuthState.CurrentUser?.UserId ?? Guid.Empty);
+        _hasOwnClinic = _clinics.Any(c => c.Clinic.IsOwner);
+        _retrying = false;
+    }
+
     private async Task EnterClinic(Guid appId)
     {
         var clinic = _clinics.FirstOrDefault(c => c.Clinic.ApplicationId == appId);
@@ -421,7 +443,14 @@ else
             r.Equals("Clinic Admin", StringComparison.OrdinalIgnoreCase) ||
             r.Equals("System Admin", StringComparison.OrdinalIgnoreCase));
 
-        await ClinicContext.SetActivePanelAsync(isClinicAdmin ? "Admin" : "Other");
+        // DEF-IPDC-03: a doctor with no admin or reception role used to land on "Other" — the
+        // reception menu (Patient Reg., IPD & Beds, Counter …) whose actions all return 403 for them.
+        // They now get the same doctor panel a dual-role user reaches through "🩺 Doctor Panel".
+        // Anyone who also holds a reception role (Receptionist, Clinic Manager) keeps "Other".
+        var isDoctorOnly = roles.Any(r => r.Equals(TenantCore.Shared.Authorization.AppRoles.Doctor, StringComparison.OrdinalIgnoreCase))
+            && !roles.Any(r => TenantCore.Shared.Authorization.AppRoles.ReceptionRoles.Contains(r, StringComparer.OrdinalIgnoreCase));
+
+        await ClinicContext.SetActivePanelAsync(isClinicAdmin ? "Admin" : isDoctorOnly ? "Doctor" : "Other");
         await ClinicContext.SetClinicAsync(appId, clinic?.Clinic.ClinicName ?? string.Empty);
         Nav.NavigateTo(isClinicAdmin ? "/admin/dashboard" : "/dashboard");
     }

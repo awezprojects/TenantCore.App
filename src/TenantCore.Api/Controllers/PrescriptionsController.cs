@@ -19,6 +19,7 @@ public class PrescriptionsController(ISender sender) : ClinicControllerBase
         new(StringComparer.OrdinalIgnoreCase) { ".pdf", ".jpg", ".jpeg", ".png", ".bmp" };
     private const long MaxUploadBytes = 50 * 1024 * 1024;
 
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<PrescriptionDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetAll(
@@ -32,12 +33,14 @@ public class PrescriptionsController(ISender sender) : ClinicControllerBase
         CancellationToken ct = default)
         => Ok(await sender.Send(new GetPrescriptionsQuery(GetApplicationId(), page, pageSize, search, doctorUserId, patientId, from, to), ct));
 
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet("{id:guid}")]
     [ProducesResponseType(typeof(PrescriptionDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetById(Guid id, CancellationToken ct)
         => Ok(await sender.Send(new GetPrescriptionByIdQuery(id, GetApplicationId()), ct));
 
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet("opd/{opdRegistrationId:guid}")]
     [ProducesResponseType(typeof(PrescriptionDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]

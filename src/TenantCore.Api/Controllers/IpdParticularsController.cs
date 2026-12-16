@@ -14,6 +14,7 @@ namespace TenantCore.Api.Controllers;
 [Authorize(Policy = AuthPolicies.RequireAuthenticated)]
 public class IpdParticularsController(ISender sender) : ClinicControllerBase
 {
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet("{ipdRegistrationId:guid}")]
     [ProducesResponseType(typeof(IEnumerable<IpdParticularDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetByRegistration(Guid ipdRegistrationId, CancellationToken ct)
