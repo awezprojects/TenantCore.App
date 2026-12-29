@@ -39,6 +39,18 @@ public static class DependencyInjection
         services.AddScoped<IIpdDepositRepository, IpdDepositRepository>();
         services.AddScoped<IIpdParticularRepository, IpdParticularRepository>();
         services.AddScoped<IIpdPaymentRepository, IpdPaymentRepository>();
+        services.AddScoped<IIpdClinicalRecordRepository, IpdClinicalRecordRepository>();
+        // ipd-clinical-flow D2: one open-generic registration serves every repeatable IPD entry
+        // type (notes, charts, …). Entry types with child rows register a closed override, which
+        // the container prefers over the open generic.
+        services.AddScoped(typeof(IIpdEntryRepository<>), typeof(IpdEntryRepository<>));
+        services.AddScoped<IIpdEntryRepository<IpdClinicalNote>, IpdClinicalNoteRepository>();
+        services.AddScoped<IIpdEntryRepository<IpdProcedureRecord>, IpdProcedureRecordRepository>();
+        services.AddScoped<IpdLabResultRepository>();
+        services.AddScoped<IIpdLabResultRepository>(sp => sp.GetRequiredService<IpdLabResultRepository>());
+        services.AddScoped<IIpdEntryRepository<IpdLabResult>>(sp => sp.GetRequiredService<IpdLabResultRepository>());
+        services.AddScoped<IIpdBabyRecordRepository, IpdBabyRecordRepository>();
+        services.AddScoped<IClinicDocumentNumberCounterRepository, ClinicDocumentNumberCounterRepository>();
         services.AddScoped<IClinicFeeConfigRepository, ClinicFeeConfigRepository>();
 
         // Pay-as-you-go metering (Phase 2). The options carry safe defaults, so the feature runs with

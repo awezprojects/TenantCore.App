@@ -1,0 +1,204 @@
+@page "/ipd/registers"
+@layout AuthorizedLayout
+@inject IIpdClinicalReportApiClient ReportClient
+@inject IToastService Toast
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+
+<PageTitle>IPD Registers - CloudClinic</PageTitle>
+
+@* ipd-clinical-flow (spec §7, D5): clinical registers — NOT billing-gated. Workspace rule 7: the
+   "Generate" click fetches the admissions and deliveries for the range ONCE; every tab, count and
+   the print view are computed in memory from those two responses. *@
+
+<style>
+    @@media print {
+        .no-print, nav, aside, header { display:none !important; }
+        .opd-page { padding:0 !important; }
+    }
+</style>
+
+<div class="opd-page">
+    <div class="opd-header">
+        <div>
+            <div class="opd-title">IPD Registers</div>
+            <div class="opd-subtitle">Admissions, deliveries and births for a date range</div>
+        </div>
+        <button class="opd-btn no-print" disabled="@(!_generated)" @onclick='async () => await JS.InvokeVoidAsync("window.print")'>🖨️ Print</button>
+    </div>
+
+    <div class="opd-filter-bar no-print" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px;">
+        <input type="date" class="opd-search-input" style="max-width:160px;" @bind="_from" />
+        <span>to</span>
+        <input type="date" class="opd-search-input" style="max-width:160px;" @bind="_to" />
+        <button class="opd-btn-primary" disabled="@_loading" @onclick="GenerateAsync">@(_loading ? "Loading…" : "Generate")</button>
+    </div>
+
+    <div class="no-print" style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
+        <button class="opd-tab @(_tab == "admissions" ? "active" : "")" @onclick='() => _tab = "admissions"'>Admissions</button>
+        <button class="opd-tab @(_tab == "delivered" ? "active" : "")" @onclick='() => _tab = "delivered"'>Delivered patients</button>
+        <button class="opd-tab @(_tab == "gender" ? "active" : "")" @onclick='() => _tab = "gender"'>Births by gender</button>
+        <button class="opd-tab @(_tab == "mode" ? "active" : "")" @onclick='() => _tab = "mode"'>Deliveries by type</button>
+    </div>
+
+    @if (!_generated)
+    {
+        <div class="opd-empty" style="padding:30px 0;">Choose a date range and click Generate.</div>
+    }
+    else
+    {
+        <div style="font-size:12px;color:#64748B;margin-bottom:8px;">@_from.ToString("dd MMM yyyy") – @_to.ToString("dd MMM yyyy")</div>
+
+        @if (_tab == "admissions")
+        {
+            <div class="opd-stats">
+                <div class="opd-stat-card"><div class="opd-stat-label">Admissions</div><div class="opd-stat-value">@_admissions.Count</div></div>
+                <div class="opd-stat-card done"><div class="opd-stat-label">Discharged</div><div class="opd-stat-value">@_admissions.Count(a => a.Status == IpdStatus.Discharged)</div></div>
+                <div class="opd-stat-card waiting"><div class="opd-stat-label">Still admitted</div><div class="opd-stat-value">@_admissions.Count(a => a.Status == IpdStatus.Admitted)</div></div>
+                @* DEF-IPDC-05: cancelled admissions are now listed, so the three cards add up to the total. *@
+                <div class="opd-stat-card"><div class="opd-stat-label">Cancelled</div><div class="opd-stat-value">@_admissions.Count(a => a.Status == IpdStatus.Cancelled)</div></div>
+            </div>
+            <div class="opd-table-card">
+                <table class="opd-table">
+                    <thead><tr><th>Admission</th><th>Patient</th><th>Doctor</th><th>Admitted</th><th>Discharged</th><th>Status</th><th class="no-print"></th></tr></thead>
+                    <tbody>
+                        @if (_admissions.Count == 0) { <tr><td colspan="7" class="opd-empty">No admissions in this range.</td></tr> }
+                        @foreach (var a in _admissions)
+                        {
+                            <tr>
+                                <td>@a.AdmissionNumber</td>
+                                <td>@a.PatientName@(a.PatientAgeYears is int age ? $" ({age})" : "")</td>
+                                <td>@a.DoctorName</td>
+                                <td>@DateTimeHelper.ToLocalString(a.AdmissionDate)</td>
+                                <td>@(a.DischargeDate is DateTime d ? DateTimeHelper.ToLocalString(d) : "—")</td>
+                                <td>@a.Status</td>
+                                <td class="no-print"><button class="opd-btn" @onclick='() => Navigation.NavigateTo($"/ipd/{a.IpdRegistrationId}/clinical")'>Open</button></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        else if (_tab == "delivered")
+        {
+            <div class="opd-table-card">
+                <table class="opd-table">
+                    <thead>
+                        <tr>
+                            <th colspan="5" style="background:#EFF6FF;">Mother</th>
+                            <th colspan="6" style="background:#F0FDF4;">Child</th>
+                        </tr>
+                        <tr>
+                            <th>Name</th><th>Age</th><th>Phone</th><th>Address</th><th>MCTS</th>
+                            <th>Date</th><th>Time</th><th>Weight</th><th>Mode</th><th>Sex</th><th>Cert. No.</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (_deliveries.Count == 0) { <tr><td colspan="11" class="opd-empty">No deliveries in this range.</td></tr> }
+                        @foreach (var d in _deliveries)
+                        {
+                            <tr>
+                                <td>@d.MotherName</td>
+                                <td>@(d.MotherAgeYears?.ToString() ?? "—")</td>
+                                <td>@d.MotherPhoneNumber</td>
+                                <td>@(d.MotherAddress ?? "—")</td>
+                                <td>@(d.MctsNumber ?? "—")</td>
+                                <td>@DateTimeHelper.ToLocalString(d.BirthDateTime, "dd MMM yyyy")</td>
+                                <td>@DateTimeHelper.ToLocalString(d.BirthDateTime, "hh:mm tt")</td>
+                                <td>@d.WeightGrams g</td>
+                                <td>@ModeOfBirthLabels.Label(d.ModeOfBirth)</td>
+                                <td>@d.Sex</td>
+                                <td>@(d.CertificateNumber ?? "—")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        else if (_tab == "gender")
+        {
+            <div class="opd-table-card" style="max-width:560px;">
+                <table class="opd-table">
+                    <thead><tr><th>Sex</th><th>Live births</th><th>Still births</th><th>Total</th></tr></thead>
+                    <tbody>
+                        @foreach (var sex in new[] { Gender.Male, Gender.Female })
+                        {
+                            var bySex = _deliveries.Where(d => d.Sex == sex).ToList();
+                            <tr>
+                                <td>@sex</td>
+                                <td>@bySex.Count(d => d.ModeOfBirth != ModeOfBirth.StillBirth)</td>
+                                <td>@bySex.Count(d => d.ModeOfBirth == ModeOfBirth.StillBirth)</td>
+                                <td style="font-weight:700;">@bySex.Count</td>
+                            </tr>
+                        }
+                        <tr style="font-weight:800;">
+                            <td>Total</td>
+                            <td>@_deliveries.Count(d => d.ModeOfBirth != ModeOfBirth.StillBirth)</td>
+                            <td>@_deliveries.Count(d => d.ModeOfBirth == ModeOfBirth.StillBirth)</td>
+                            <td>@_deliveries.Count</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        }
+        else if (_tab == "mode")
+        {
+            @* Q4: births count babies; deliveries count distinct admissions (twins = 2 births, 1 delivery). *@
+            <div class="opd-table-card" style="max-width:620px;">
+                <table class="opd-table">
+                    <thead><tr><th>Mode of birth</th><th>Births</th><th>Deliveries</th></tr></thead>
+                    <tbody>
+                        @foreach (var mode in Enum.GetValues<ModeOfBirth>())
+                        {
+                            var byMode = _deliveries.Where(d => d.ModeOfBirth == mode).ToList();
+                            <tr>
+                                <td>@ModeOfBirthLabels.Label(mode)</td>
+                                <td>@byMode.Count</td>
+                                <td>@byMode.Select(d => d.IpdRegistrationId).Distinct().Count()</td>
+                            </tr>
+                        }
+                        <tr style="font-weight:800;">
+                            <td>Total</td>
+                            <td>@_deliveries.Count</td>
+                            <td>@_deliveries.Select(d => d.IpdRegistrationId).Distinct().Count()</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private string _tab = "delivered";
+    private DateTime _from = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    private DateTime _to = DateTime.Today;
+    private bool _loading, _generated;
+    private IReadOnlyList<IpdAdmissionRegisterRowDto> _admissions = [];
+    private IReadOnlyList<IpdDeliveryRegisterRowDto> _deliveries = [];
+
+    private async Task GenerateAsync()
+    {
+        if (_to < _from) { Toast.ShowWarning("The end date must be on or after the start date."); return; }
+
+        _loading = true;
+        var fromUtc = _from.ToUniversalTime();
+        var toUtc = _to.AddDays(1).ToUniversalTime();
+
+        var admissionsTask = ReportClient.GetAdmissionRegisterAsync(fromUtc, toUtc, currentlyAdmitted: false, patientId: null);
+        var deliveriesTask = ReportClient.GetDeliveryRegisterAsync(fromUtc, toUtc);
+        await Task.WhenAll(admissionsTask, deliveriesTask);
+
+        var admissions = await admissionsTask;
+        var deliveries = await deliveriesTask;
+        _admissions = admissions.Success && admissions.Data is not null ? admissions.Data : [];
+        _deliveries = deliveries.Success && deliveries.Data is not null ? deliveries.Data : [];
+        if (!admissions.Success) Toast.ShowError(admissions.Message ?? "Admissions could not be loaded.");
+        if (!deliveries.Success) Toast.ShowError(deliveries.Message ?? "Deliveries could not be loaded.");
+
+        _generated = admissions.Success || deliveries.Success;
+        _loading = false;
+    }
+}

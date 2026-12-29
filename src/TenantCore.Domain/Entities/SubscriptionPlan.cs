@@ -73,7 +73,9 @@ public class SubscriptionPlan : AuditableEntity
             FreeTestDays = freeTestDays,
             IsActive = true,
             IsPublic = true,
-            CreatedAt = DateTime.UtcNow
+            // Fixed, not UtcNow: HasData compares this value on every model build, so a moving
+            // timestamp makes EF add an UpdateData for these rows to every new migration.
+            CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
         };
 
     /// <summary>An admin-created package. Always Code = Custom; the seeded four keep their own codes.</summary>

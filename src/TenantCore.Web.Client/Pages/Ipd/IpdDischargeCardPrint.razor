@@ -1,0 +1,127 @@
+@page "/ipd/discharge-card-print"
+@layout PrintLayout
+@inject IIpdClinicalApiClient IpdClinicalClient
+@inject IApplicationApiClient AppClient
+@inject IPrescriptionApiClient PrescriptionClient
+@inject ClinicContextService ClinicContext
+@inject AuthStateService AuthState
+@inject IJSRuntime JS
+@using TenantCore.Shared.Enums
+
+<PageTitle>Discharge card - CloudClinic</PageTitle>
+
+@* ipd-clinical-flow D1: browser print page (not a server PDF) — same window.open pattern as
+   IpdFinalBillPrint. Layout comes from DischargeCardView so it matches the on-screen preview. *@
+
+<style>
+    .dcp-bg { background:#F1F5F9; min-height:100vh; padding:24px; }
+    .dcp-bar { max-width:780px; margin:0 auto 14px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    .dcp-btn { padding:8px 16px; border-radius:8px; border:none; color:#fff; cursor:pointer; font-size:12px; font-weight:700; }
+    .dcp-sheet { background:#fff; max-width:780px; margin:0 auto; padding:30px 36px 40px; border-radius:12px; box-shadow:0 4px 16px rgba(15,23,42,0.08); }
+    @@media print {
+        .no-print { display:none !important; }
+        .dcp-bg { background:#fff !important; padding:0 !important; }
+        .dcp-sheet { box-shadow:none !important; border-radius:0 !important; max-width:none !important; width:100% !important; padding:0 !important; }
+    }
+</style>
+
+<div class="dcp-bg">
+    <div class="dcp-bar no-print">
+        <button class="dcp-btn" style="background:#EF4444;" @onclick='async () => await JS.InvokeVoidAsync("window.close")'>✕ Close</button>
+        <button class="dcp-btn" style="background:#1E3A5F;" @onclick='async () => await JS.InvokeVoidAsync("window.print")' disabled="@(_card is null)">🖨️ Print</button>
+    </div>
+
+    <div class="dcp-sheet">
+        @if (_loading)
+        {
+            <div style="text-align:center;color:#64748B;font-size:13px;padding:30px 0;">Preparing the discharge card…</div>
+        }
+        else if (_card is null)
+        {
+            <div style="text-align:center;color:#B91C1C;font-size:13px;padding:30px 0;">@(_error ?? "The discharge card could not be loaded.")</div>
+        }
+        else
+        {
+            <DischargeCardView Card="_card"
+                               Clinic="_clinic"
+                               FallbackClinicName="@ClinicContext.SelectedApplicationName"
+                               HideLetterheadOnPrint="@(_config?.HideClinicHeader == true)" />
+        }
+    </div>
+</div>
+
+@code {
+    [SupplyParameterFromQuery] public string? Id { get; set; }
+    [SupplyParameterFromQuery] public string? Type { get; set; }
+
+    private IpdDischargeCardDto? _card;
+    private ApplicationResponseDto? _clinic;
+    private PrescriptionConfigDto? _config;
+    private bool _loading = true;
+    private string? _error;
+
+    // DEF-IPD-06 pattern: a window.open tab boots a fresh WASM instance — read the token back
+    // from storage in OnAfterRenderAsync(firstRender), not OnInitializedAsync.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        if (!Guid.TryParse(Id, out var id))
+        {
+            _error = "No admission was specified.";
+            _loading = false;
+            StateHasChanged();
+            return;
+        }
+
+        try
+        {
+            await AuthState.InitializeAsync();
+            await ClinicContext.InitializeAsync();
+
+            DischargeCardType? type = Enum.TryParse<DischargeCardType>(Type, ignoreCase: true, out var t) ? t : null;
+
+            var cardTask = IpdClinicalClient.GetDischargeCardAsync(id, type);
+            var clinicTask = ClinicContext.SelectedApplicationId == Guid.Empty
+                ? Task.FromResult(new ApiResponse<ApplicationResponseDto> { Success = false })
+                : AppClient.GetApplicationByIdAsync(ClinicContext.SelectedApplicationId);
+            var configTask = PrescriptionClient.GetPrescriptionConfigAsync();
+            await Task.WhenAll(cardTask, clinicTask, configTask);
+
+            var cardResponse = await cardTask;
+            if (cardResponse.Success) _card = cardResponse.Data;
+            else _error = cardResponse.Message;
+
+            // Letterhead and print margins are best-effort: a role that cannot read the
+            // prescription config still gets a correct card, just with default margins.
+            var clinicResponse = await clinicTask;
+            if (clinicResponse.Success) _clinic = clinicResponse.Data;
+
+            var configResponse = await configTask;
+            if (configResponse.Success && configResponse.Data is { } config)
+            {
+                _config = config;
+                await ApplyPrintMarginsAsync(config);
+            }
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
+
+    // Same @page-margin technique as PrescriptionPrint.razor (values are server-provided ints).
+    private async Task ApplyPrintMarginsAsync(PrescriptionConfigDto c)
+    {
+        if (c.PrintMarginTop == 0 && c.PrintMarginRight == 0 && c.PrintMarginBottom == 0 && c.PrintMarginLeft == 0) return;
+
+        var marginCss = $"@page{{margin:{c.PrintMarginTop}mm {c.PrintMarginRight}mm {c.PrintMarginBottom}mm {c.PrintMarginLeft}mm;}}";
+        await JS.InvokeVoidAsync("eval",
+            "(function(){" +
+            "var e=document.getElementById('_ipdps');" +
+            "if(!e){e=document.createElement('style');e.id='_ipdps';document.head.appendChild(e);}" +
+            $"e.textContent='{marginCss}';" +
+            "})()");
+    }
+}

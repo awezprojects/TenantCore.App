@@ -24,7 +24,12 @@ public class CachedMedicineRepository(
         bool includeInactive = false,
         CancellationToken ct = default)
     {
-        var systemMedicines = await GetSystemMedicinesAsync(ct);
+        // DEF-IPDC-01: cache not warm yet → the indexed, paged SQL query, never a full-catalogue load.
+        if (systemMedicineCache.Current is not { } systemMedicines)
+            return await innerRepository.GetPagedAsync(
+                page, pageSize, search, brandName, genericName, medicineTypeId, dosageFormId, isGeneric,
+                applicationId, includeInactive, ct);
+
         var clinicMedicines = await GetClinicMedicinesAsync(applicationId, ct);
 
         var query = systemMedicines.Concat(clinicMedicines).AsEnumerable();
@@ -63,8 +68,7 @@ public class CachedMedicineRepository(
 
     public async Task<Medicine?> GetByIdWithTypeAsync(Guid id, CancellationToken ct = default)
     {
-        var systemMedicines = await GetSystemMedicinesAsync(ct);
-        var cached = systemMedicines.FirstOrDefault(m => m.Id == id);
+        var cached = systemMedicineCache.Current?.FirstOrDefault(m => m.Id == id);
         if (cached is not null)
             return cached;
 
@@ -74,7 +78,10 @@ public class CachedMedicineRepository(
     public async Task<IEnumerable<Medicine>> GetByNamePrefixAsync(
         string name, Guid applicationId, int limit = 5, CancellationToken ct = default)
     {
-        var systemMedicines = await GetSystemMedicinesAsync(ct);
+        // DEF-IPDC-01: cache not warm yet → the indexed prefix query (TOP n), never a full-catalogue load.
+        if (systemMedicineCache.Current is not { } systemMedicines)
+            return await innerRepository.GetByNamePrefixAsync(name, applicationId, limit, ct);
+
         var clinicMedicines = await GetClinicMedicinesAsync(applicationId, ct);
 
         return systemMedicines.Concat(clinicMedicines)
@@ -112,12 +119,10 @@ public class CachedMedicineRepository(
     public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
         => innerRepository.SaveChangesAsync(cancellationToken);
 
-    // Served from the background-refreshed snapshot (see MedicineCacheWarmupService). If it
-    // hasn't warmed up yet — only possible in the brief window right after a cold start — this
-    // query runs live for just this one call instead of blocking the request on a full rebuild.
-    private async Task<IReadOnlyList<Medicine>> GetSystemMedicinesAsync(CancellationToken ct)
-        => systemMedicineCache.Current ?? await MedicineCacheQueries.LoadSystemMedicinesAsync(dbContext, ct);
-
+    // System medicines are served from the background-refreshed snapshot (MedicineCacheWarmupService).
+    // DEF-IPDC-01: while it is not warm yet (cold start, or a refresh that failed), each read above
+    // falls back to its own bounded SQL query. The earlier fallback loaded the whole system catalogue
+    // (~250k rows) inside the request, which ran past the 30 s command timeout and returned 500.
     private async Task<List<Medicine>> GetClinicMedicinesAsync(Guid applicationId, CancellationToken ct)
         => await dbContext.Set<Medicine>()
             .AsNoTracking()

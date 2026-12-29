@@ -63,6 +63,11 @@ public class ValidateTwoFactorRequestDto
 /// </summary>
 public class ResetPasswordRequestDto
 {
+    // FND-SEC-02: Auth's reset-password reads the user id and the one-time token from the BODY.
+    // Both come from the link in the "forgot password" email; the page fills them in, never the user.
+    public Guid UserId { get; set; }
+    public string ResetToken { get; set; } = string.Empty;
+
     [Required(ErrorMessage = "New password is required")]
     [MinLength(8, ErrorMessage = "Password must be at least 8 characters")]
     [MaxLength(256, ErrorMessage = "Password cannot exceed 256 characters")]

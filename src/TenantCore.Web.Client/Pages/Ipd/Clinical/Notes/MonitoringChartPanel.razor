@@ -1,0 +1,182 @@
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+@inject IIpdNotesApiClient NotesClient
+@inject IObstetricApiClient ObstetricClient
+@inject IToastService Toast
+
+@* ipd-clinical-flow (spec §3): the sister's monitoring chart — BP, pulse, bleeding, urine output,
+   oxygen (SpO2 %), other. Trend from the cached rows only. *@
+
+<div class="np-head">
+    <div class="np-title">Monitoring chart</div>
+    @if (Context.NurseCanWrite)
+    {
+        <button class="opd-btn-primary" @onclick="OpenNew">+ Add entry</button>
+    }
+</div>
+
+@if (_rows.Count(r => r.BpSystolic is not null || r.PulsePerMin is not null) >= 2)
+{
+    <div style="margin-bottom:12px;max-width:640px;">
+        <VitalTrendChart Title="BP and pulse" Icon="❤" Unit="" Series="Series" />
+    </div>
+}
+
+<div class="opd-table-card">
+    <table class="opd-table">
+        <thead><tr><th style="width:150px;">Date &amp; time</th><th>BP</th><th>Pulse</th><th>Bleeding</th><th>Urine (ml)</th><th>SpO2</th><th>Other</th><th>Sister</th><th style="width:130px;"></th></tr></thead>
+        <tbody>
+            @if (_loading) { <tr><td colspan="9" class="opd-empty">Loading…</td></tr> }
+            else if (_rows.Count == 0) { <tr><td colspan="9" class="opd-empty">No entries yet.</td></tr> }
+            else
+            {
+                @foreach (var row in _rows.OrderByDescending(r => r.RecordedAt))
+                {
+                    <tr>
+                        <td>@DateTimeHelper.ToLocalString(row.RecordedAt)</td>
+                        <td>@(row.BpSystolic is not null || row.BpDiastolic is not null ? $"{row.BpSystolic?.ToString() ?? "—"}/{row.BpDiastolic?.ToString() ?? "—"}" : "—")</td>
+                        <td>@(row.PulsePerMin?.ToString() ?? "—")</td>
+                        <td>@(row.Bleeding ?? "—")</td>
+                        <td>@(row.UrineOutputMl?.ToString() ?? "—")</td>
+                        <td>@(row.Spo2Percent is int s ? $"{s}%" : "—")</td>
+                        <td>@(row.Other ?? "")</td>
+                        <td>@row.SisterName</td>
+                        <td>
+                            @if (Context.NurseCanWrite)
+                            {
+                                <button class="opd-btn" @onclick="() => OpenEdit(row)">Edit</button>
+                                <button class="opd-btn delete-btn" @onclick="() => _confirmDelete = row">Delete</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            }
+        </tbody>
+    </table>
+</div>
+
+<AppModal Visible="_editing" VisibleChanged="v => _editing = v" Title="@(_editId is null ? "Add monitoring entry" : "Edit monitoring entry")" Size="lg">
+    <ChildContent>
+    <div class="np-form">
+        <label><span>Date &amp; time</span><input type="datetime-local" class="opd-search-input" @bind="_recordedLocal" /></label>
+        <label><span>Sister</span>
+            <input class="opd-search-input" maxlength="150" list="mc-sisters" @bind="_sister" />
+            <datalist id="mc-sisters">@foreach (var s in Context.SisterSuggestions()) { <option value="@s"></option> }</datalist>
+        </label>
+        <label><span>BP systolic</span><input type="number" min="50" max="260" class="opd-search-input" @bind="_sys" /></label>
+        <label><span>BP diastolic</span><input type="number" min="20" max="160" class="opd-search-input" @bind="_dia" /></label>
+        <label><span>Pulse (/min)</span><input type="number" min="20" max="250" class="opd-search-input" @bind="_pulse" /></label>
+        <label><span>SpO2 (%)</span><input type="number" min="50" max="100" class="opd-search-input" @bind="_spo2" /></label>
+        <label><span>Bleeding</span><input class="opd-search-input" maxlength="100" placeholder="Nil / mild / moderate" @bind="_bleeding" /></label>
+        <label><span>Urine output (ml)</span><input type="number" min="0" max="5000" class="opd-search-input" @bind="_urine" /></label>
+        <label class="np-wide"><span>Other</span><input class="opd-search-input" maxlength="500" @bind="_other" /></label>
+    </div>
+    </ChildContent>
+    <Footer>
+        <button class="opd-btn" @onclick="() => _editing = false">Cancel</button>
+        <button class="opd-btn-primary" disabled="@_saving" @onclick="SaveAsync">@(_saving ? "Saving…" : "Save")</button>
+    </Footer>
+</AppModal>
+
+<ConfirmDialog Visible="@(_confirmDelete is not null)" Title="Delete monitoring entry" IsBusy="_saving"
+               OnConfirm="DeleteAsync" OnCancel="() => _confirmDelete = null">
+    <p>Delete this monitoring entry? It is hidden from the chart and prints, but kept in the audit trail.</p>
+</ConfirmDialog>
+
+@code {
+    [Parameter, EditorRequired] public IpdNotesContext Context { get; set; } = default!;
+
+    private List<IpdMonitoringEntryDto> _rows = [];
+    private bool _loading = true, _saving, _editing;
+    private Guid? _editId;
+    private DateTime _recordedLocal;
+    private int? _sys, _dia, _pulse, _spo2, _urine;
+    private string? _sister, _bleeding, _other;
+    private IpdMonitoringEntryDto? _confirmDelete;
+
+    private List<VitalTrendChart.ChartSeries> Series
+    {
+        get
+        {
+            var ordered = _rows.OrderBy(r => r.RecordedAt).ToList();
+            return
+            [
+                new("Systolic", "#DC2626", ordered.Where(r => r.BpSystolic is not null)
+                    .Select(r => (IpdNotesContext.ToLocalInput(r.RecordedAt), (double)r.BpSystolic!.Value)).ToList()),
+                new("Diastolic", "#2563EB", ordered.Where(r => r.BpDiastolic is not null)
+                    .Select(r => (IpdNotesContext.ToLocalInput(r.RecordedAt), (double)r.BpDiastolic!.Value)).ToList()),
+                new("Pulse", "#16A34A", ordered.Where(r => r.PulsePerMin is not null)
+                    .Select(r => (IpdNotesContext.ToLocalInput(r.RecordedAt), (double)r.PulsePerMin!.Value)).ToList())
+            ];
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await NotesClient.GetMonitoringEntriesAsync(Context.IpdRegistrationId);
+        if (response.Success && response.Data is not null) _rows = response.Data.ToList();
+        else Toast.ShowError(response.Message ?? "The monitoring chart could not be loaded.");
+        _loading = false;
+    }
+
+    private void OpenNew()
+    {
+        _editId = null;
+        _recordedLocal = IpdNotesContext.NowLocalForInput();
+        _sys = _dia = _pulse = _spo2 = _urine = null;
+        _bleeding = _other = null;
+        _sister = Context.CurrentUserName;
+        _editing = true;
+    }
+
+    private void OpenEdit(IpdMonitoringEntryDto row)
+    {
+        _editId = row.Id;
+        _recordedLocal = IpdNotesContext.ToLocalInput(row.RecordedAt);
+        (_sys, _dia, _pulse, _spo2, _urine) = (row.BpSystolic, row.BpDiastolic, row.PulsePerMin, row.Spo2Percent, row.UrineOutputMl);
+        (_bleeding, _other, _sister) = (row.Bleeding, row.Other, row.SisterName);
+        _editing = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_sister))
+        {
+            Toast.ShowWarning("Sister is required.");
+            return;
+        }
+
+        _saving = true;
+        var request = new SaveIpdMonitoringEntryRequest(_recordedLocal.ToUniversalTime(), _sister.Trim(),
+            _sys, _dia, _pulse, _bleeding, _urine, _spo2, _other);
+        var response = _editId is { } id
+            ? await NotesClient.UpdateMonitoringEntryAsync(Context.IpdRegistrationId, id, request)
+            : await NotesClient.CreateMonitoringEntryAsync(Context.IpdRegistrationId, request);
+        _saving = false;
+
+        if (!response.Success || response.Data is null)
+        {
+            Toast.ShowError(response.Message ?? "The entry could not be saved.");
+            return;
+        }
+
+        _rows.RemoveAll(r => r.Id == response.Data.Id);
+        _rows.Add(response.Data);
+        _editing = false;
+        Toast.ShowSuccess("Monitoring entry saved.");
+        await Context.RememberAsync(ObstetricClient, HistoryItemType.Sister, _sister);
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_confirmDelete is null) return;
+        var row = _confirmDelete;
+        _saving = true;
+        var response = await NotesClient.DeleteMonitoringEntryAsync(Context.IpdRegistrationId, row.Id);
+        _saving = false;
+        _confirmDelete = null;
+
+        if (response.Success) { _rows.RemoveAll(r => r.Id == row.Id); Toast.ShowSuccess("Entry deleted."); }
+        else Toast.ShowError(response.Message ?? "The entry could not be deleted.");
+    }
+}

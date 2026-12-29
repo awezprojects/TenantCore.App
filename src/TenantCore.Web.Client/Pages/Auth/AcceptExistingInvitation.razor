@@ -1,6 +1,9 @@
 @page "/auth/accept-existing-invitation"
 @layout AuthInvitationLayout
 @inject IAuthApiClient AuthClient
+@inject AuthStateService AuthState
+@inject NavigationManager Nav
+@inject ClinicContextService ClinicContext
 
 <PageTitle>Accept Invitation - CloudClinic</PageTitle>
 
@@ -22,10 +25,13 @@
         <p style="color:#6B7280;font-size:14px;margin-bottom:24px;">
             @(_successMessage ?? "You have been added to the application. You can now access it from your dashboard.")
         </p>
-        <a href="/select-clinic" class="auth-btn-primary"
-           style="display:flex;align-items:center;justify-content:center;text-decoration:none;">
-            Go to My Clinics
-        </a>
+        @* DEV-2: a session signed in before accepting still carries the OLD roles, which showed the
+           new clinic as "not active yet". A fresh sign-in loads the new role. *@
+        <p style="color:#6B7280;font-size:13px;margin-bottom:16px;">Sign in again to load your new role.</p>
+        <button type="button" class="auth-btn-primary" @onclick="SignInAgainAsync"
+                style="display:flex;align-items:center;justify-content:center;width:100%;">
+            Sign in again
+        </button>
     }
     else if (_error)
     {
@@ -67,6 +73,19 @@
         {
             await AcceptInvitationAsync();
         }
+    }
+
+    private async Task SignInAgainAsync()
+    {
+        await AuthState.InitializeAsync();
+        if (AuthState.IsAuthenticated)
+        {
+            try { await AuthClient.LogoutAsync(); }
+            catch { /* the local session is cleared below either way */ }
+            await ClinicContext.ClearClinicAsync();
+            await AuthState.ClearAuthStateAsync();
+        }
+        Nav.NavigateTo("/auth/login", forceLoad: true);
     }
 
     private async Task AcceptInvitationAsync()

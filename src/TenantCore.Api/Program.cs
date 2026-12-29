@@ -99,6 +99,10 @@ try
 
     var app = builder.Build();
 
+    // FND-R3-01: a missing internal service key does not stop startup, but it switches off clinic
+    // provisioning and the per-client sign-in limit — say so loudly in the error log.
+    TenantCore.Api.Extensions.StartupConfigurationChecks.ReportMissingInternalServiceKey(app.Configuration, app.Logger);
+
     app.UseMiddleware<CorrelationIdMiddleware>();
     app.UseMiddleware<ApiRequestLoggingMiddleware>();   // ApiRequestLogs: failed, slow and data-changing requests (ADR-011)
     app.UseMiddleware<ExceptionHandlingMiddleware>();

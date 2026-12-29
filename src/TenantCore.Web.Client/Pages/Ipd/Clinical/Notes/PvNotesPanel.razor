@@ -1,0 +1,147 @@
+@using TenantCore.Web.Client.Helpers
+@inject IIpdNotesApiClient NotesClient
+@inject IToastService Toast
+
+@* ipd-clinical-flow (spec §3): PV (vaginal) examination notes — doctor-written. *@
+
+<div class="np-head">
+    <div class="np-title">PV notes</div>
+    @if (Context.DoctorCanWrite)
+    {
+        <button class="opd-btn-primary" @onclick="OpenNew">+ Add PV note</button>
+    }
+</div>
+
+<div class="opd-table-card">
+    <table class="opd-table">
+        <thead><tr><th style="width:140px;">Date &amp; time</th><th>Done by</th><th>Os</th><th>Effacement</th><th>Station</th><th>Presentation</th><th>Membranes</th><th>Pelvis</th><th>Caput / moulding</th><th>Others</th><th style="width:120px;"></th></tr></thead>
+        <tbody>
+            @if (_loading) { <tr><td colspan="11" class="opd-empty">Loading…</td></tr> }
+            else if (_rows.Count == 0) { <tr><td colspan="11" class="opd-empty">No PV notes yet.</td></tr> }
+            else
+            {
+                @foreach (var r in _rows.OrderByDescending(x => x.RecordedAt))
+                {
+                    <tr>
+                        <td>@DateTimeHelper.ToLocalString(r.RecordedAt)</td>
+                        <td>@r.DoneByName</td>
+                        <td>@r.CervicalOs</td>
+                        <td>@r.Effacement</td>
+                        <td>@r.Station</td>
+                        <td>@r.Presentation</td>
+                        <td>@r.Membranes</td>
+                        <td>@r.Pelvis</td>
+                        <td>@string.Join(" / ", new[] { r.Caput, r.Moulding }.Where(v => !string.IsNullOrWhiteSpace(v)))</td>
+                        <td>@r.Others</td>
+                        <td>
+                            @if (Context.DoctorCanWrite)
+                            {
+                                <button class="opd-btn" @onclick="() => OpenEdit(r)">Edit</button>
+                                <button class="opd-btn delete-btn" @onclick="() => _confirmDelete = r">Delete</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            }
+        </tbody>
+    </table>
+</div>
+
+<AppModal Visible="_editing" VisibleChanged="v => _editing = v" Title="@(_editId is null ? "Add PV note" : "Edit PV note")" Size="lg">
+    <ChildContent>
+        <div class="np-form">
+            <label><span>Date &amp; time</span><input type="datetime-local" class="opd-search-input" @bind="_recordedLocal" /></label>
+            <label><span>Done by</span>
+                <input class="opd-search-input" maxlength="150" list="pv-doctors" @bind="_doneBy" />
+                <datalist id="pv-doctors">@foreach (var d in Context.DoctorSuggestions()) { <option value="@d"></option> }</datalist>
+            </label>
+            <label><span>Cervical os</span><input class="opd-search-input" maxlength="50" placeholder="e.g. 4 cm" @bind="_os" /></label>
+            <label><span>Effacement</span><input class="opd-search-input" maxlength="50" placeholder="e.g. 60%" @bind="_effacement" /></label>
+            <label><span>Station</span><input class="opd-search-input" maxlength="50" placeholder="e.g. -1" @bind="_station" /></label>
+            <label><span>Presentation</span><input class="opd-search-input" maxlength="50" placeholder="Vertex" @bind="_presentation" /></label>
+            <label><span>Membranes</span><input class="opd-search-input" maxlength="100" @bind="_membranes" /></label>
+            <label><span>Pelvis</span><input class="opd-search-input" maxlength="100" @bind="_pelvis" /></label>
+            <label><span>Caput</span><input class="opd-search-input" maxlength="50" @bind="_caput" /></label>
+            <label><span>Moulding</span><input class="opd-search-input" maxlength="50" @bind="_moulding" /></label>
+            <label class="np-wide"><span>Others</span><textarea class="opd-search-input" style="min-height:60px;" maxlength="1000" @bind="_others"></textarea></label>
+        </div>
+    </ChildContent>
+    <Footer>
+        <button class="opd-btn" @onclick="() => _editing = false">Cancel</button>
+        <button class="opd-btn-primary" disabled="@_saving" @onclick="SaveAsync">@(_saving ? "Saving…" : "Save")</button>
+    </Footer>
+</AppModal>
+
+<ConfirmDialog Visible="@(_confirmDelete is not null)" Title="Delete PV note" IsBusy="_saving"
+               OnConfirm="DeleteAsync" OnCancel="() => _confirmDelete = null">
+    <p>Delete this PV note? It is hidden from the record and prints, but kept in the audit trail.</p>
+</ConfirmDialog>
+
+@code {
+    [Parameter, EditorRequired] public IpdNotesContext Context { get; set; } = default!;
+
+    private List<IpdPvExaminationDto> _rows = [];
+    private bool _loading = true, _saving, _editing;
+    private Guid? _editId;
+    private DateTime _recordedLocal;
+    private string? _doneBy, _os, _effacement, _station, _presentation, _membranes, _pelvis, _caput, _moulding, _others;
+    private IpdPvExaminationDto? _confirmDelete;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await NotesClient.GetPvNotesAsync(Context.IpdRegistrationId);
+        if (response.Success && response.Data is not null) _rows = response.Data.ToList();
+        else Toast.ShowError(response.Message ?? "PV notes could not be loaded.");
+        _loading = false;
+    }
+
+    private void OpenNew()
+    {
+        _editId = null;
+        _recordedLocal = IpdNotesContext.NowLocalForInput();
+        _doneBy = Context.CurrentUserName;
+        _os = _effacement = _station = _presentation = _membranes = _pelvis = _caput = _moulding = _others = null;
+        _editing = true;
+    }
+
+    private void OpenEdit(IpdPvExaminationDto r)
+    {
+        _editId = r.Id;
+        _recordedLocal = IpdNotesContext.ToLocalInput(r.RecordedAt);
+        (_doneBy, _os, _effacement, _station, _presentation) = (r.DoneByName, r.CervicalOs, r.Effacement, r.Station, r.Presentation);
+        (_membranes, _pelvis, _caput, _moulding, _others) = (r.Membranes, r.Pelvis, r.Caput, r.Moulding, r.Others);
+        _editing = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_doneBy)) { Toast.ShowWarning("Enter who did the examination."); return; }
+
+        _saving = true;
+        var request = new SaveIpdPvExaminationRequest(_recordedLocal.ToUniversalTime(), _doneBy.Trim(),
+            _os, _effacement, _station, _presentation, _membranes, _pelvis, _caput, _moulding, _others);
+        var response = _editId is { } id
+            ? await NotesClient.UpdatePvNoteAsync(Context.IpdRegistrationId, id, request)
+            : await NotesClient.CreatePvNoteAsync(Context.IpdRegistrationId, request);
+        _saving = false;
+
+        if (!response.Success || response.Data is null) { Toast.ShowError(response.Message ?? "The PV note could not be saved."); return; }
+
+        _rows.RemoveAll(x => x.Id == response.Data.Id);
+        _rows.Add(response.Data);
+        _editing = false;
+        Toast.ShowSuccess("PV note saved.");
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_confirmDelete is null) return;
+        var r = _confirmDelete;
+        _saving = true;
+        var response = await NotesClient.DeletePvNoteAsync(Context.IpdRegistrationId, r.Id);
+        _saving = false;
+        _confirmDelete = null;
+        if (response.Success) { _rows.RemoveAll(x => x.Id == r.Id); Toast.ShowSuccess("PV note deleted."); }
+        else Toast.ShowError(response.Message ?? "The PV note could not be deleted.");
+    }
+}

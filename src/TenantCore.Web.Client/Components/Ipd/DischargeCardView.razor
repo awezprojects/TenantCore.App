@@ -1,0 +1,138 @@
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+
+@* ipd-clinical-flow D1: THE discharge-card layout. Used by the Discharge Card tab's preview and
+   by /ipd/discharge-card-print, so the two can never drift. Sections arrive from the server
+   already filtered for the card type and in spec §4 print order — rendered exactly as given. *@
+
+<div class="dc-card">
+    <ClinicLetterhead Clinic="Clinic" FallbackName="@FallbackClinicName" HideOnPrint="HideLetterheadOnPrint" />
+
+    <div class="dc-title">
+        @(Card.CardType == DischargeCardType.Delivery ? "DISCHARGE CARD — DELIVERY" : "DISCHARGE CARD")
+        @if (!Card.IsFinalized)
+        {
+            <span class="dc-draft dc-no-print">Draft</span>
+        }
+    </div>
+
+    <table class="dc-head">
+        <tr>
+            <td><span class="dc-k">Patient No.</span> @Card.AdmissionNumber · @Uhid</td>
+            <td><span class="dc-k">Name</span> @Card.PatientName</td>
+        </tr>
+        <tr>
+            <td><span class="dc-k">Age</span> @(Card.PatientAgeYears is int age ? $"{age} yrs" : "—")</td>
+            <td><span class="dc-k">@(string.IsNullOrWhiteSpace(Card.RelativeRelation) ? "Husband / Relative" : Card.RelativeRelation)</span> @(Card.RelativeName ?? "—")</td>
+        </tr>
+        <tr>
+            <td><span class="dc-k">Date of Admission</span> @DateTimeHelper.ToLocalString(Card.AdmissionDate)</td>
+            <td><span class="dc-k">Date of Discharge</span> @(Card.DischargeDate is DateTime d ? DateTimeHelper.ToLocalString(d) : "—")</td>
+        </tr>
+        @if (Card.Lmp is not null || Card.EddByLmp is not null || Card.EddByUsg is not null)
+        {
+            <tr>
+                <td><span class="dc-k">LMP</span> @Date(Card.Lmp) &nbsp; <span class="dc-k">EDD</span> @Date(Card.EddByLmp)</td>
+                <td><span class="dc-k">EDD by USG</span> @Date(Card.EddByUsg)</td>
+            </tr>
+        }
+        @if (!string.IsNullOrWhiteSpace(Card.DischargeType))
+        {
+            <tr><td colspan="2"><span class="dc-k">Type of Discharge</span> @Card.DischargeType</td></tr>
+        }
+    </table>
+
+    @* Loop variable is not named "section": older Razor compilers (VS 2022) read "@section" as the directive (RZ2005). *@
+    @foreach (var cardSection in Card.Sections)
+    {
+        <div class="dc-section">
+            <div class="dc-section-title">@cardSection.Title</div>
+            @if (cardSection.Key == "ChildDetails")
+            {
+                var babies = Card.Babies ?? [];
+                @foreach (var baby in babies)
+                {
+                    <div class="dc-section-body" style="margin-bottom:3px;">
+                        @if (babies.Count > 1) { <b>Baby @baby.Number: </b> }
+                        @baby.Sex · @baby.WeightGrams gm · born @DateTimeHelper.ToLocalString(baby.BirthDateTime, "dd MMM yyyy") at @DateTimeHelper.ToLocalString(baby.BirthDateTime, "hh:mm tt")
+                        · @ModeOfBirthLabels.Label(baby.ModeOfBirth)
+                    </div>
+                }
+            }
+            else if (cardSection.Values.Count == 1)
+            {
+                <div class="dc-section-body">@cardSection.Values[0]</div>
+            }
+            else
+            {
+                <ul class="dc-list">
+                    @foreach (var value in cardSection.Values)
+                    {
+                        <li>@value</li>
+                    }
+                </ul>
+            }
+        </div>
+    }
+
+    @if (Card.Investigations is { Count: > 0 } investigations)
+    {
+        @* spec §4: the investigation values follow the card body. *@
+        <div class="dc-section">
+            <div class="dc-section-title">Investigation Values</div>
+            <InvestigationTable Sets="investigations" />
+        </div>
+    }
+
+    @if (Card.Sections.Count == 0)
+    {
+        <div class="dc-empty dc-no-print">Nothing has been recorded on the clinical record yet.</div>
+    }
+
+    @if (Card.Addenda.Count > 0)
+    {
+        <div class="dc-section">
+            <div class="dc-section-title">Addendum</div>
+            @foreach (var a in Card.Addenda)
+            {
+                <div class="dc-section-body" style="margin-bottom:4px;">
+                    @a.Text
+                    <span class="dc-meta">— @a.AddedByName, @DateTimeHelper.ToLocalString(a.AddedAt)</span>
+                </div>
+            }
+        </div>
+    }
+
+    <DoctorSignatureBlock DoctorName="@Card.DoctorName"
+                          Qualification="@Card.DoctorQualification"
+                          Speciality="@Card.DoctorSpeciality"
+                          RegistrationNumber="@Card.DoctorRegistrationNumber" />
+</div>
+
+<style>
+    .dc-card { font-family:'Segoe UI',Arial,sans-serif; color:#0F172A; font-size:12.5px; }
+    .dc-title { text-align:center; font-size:15px; font-weight:800; letter-spacing:.06em; margin:4px 0 12px; }
+    .dc-draft { margin-left:8px; padding:2px 8px; border-radius:10px; background:#FEF3C7; color:#92400E; font-size:10.5px; letter-spacing:0; }
+    .dc-head { width:100%; border-collapse:collapse; margin-bottom:14px; }
+    .dc-head td { border:1px solid #CBD5E1; padding:5px 8px; vertical-align:top; width:50%; }
+    .dc-k { color:#475569; font-weight:700; margin-right:4px; }
+    .dc-section { margin-bottom:9px; break-inside:avoid; }
+    .dc-section-title { font-weight:800; text-decoration:underline; margin-bottom:2px; }
+    .dc-section-body { padding-left:4px; }
+    .dc-list { margin:0; padding-left:20px; }
+    .dc-meta { color:#64748B; font-size:11px; }
+    .dc-empty { color:#64748B; text-align:center; padding:20px 0; }
+    @@media print { .dc-no-print { display:none !important; } }
+</style>
+
+@code {
+    [Parameter, EditorRequired] public IpdDischargeCardDto Card { get; set; } = default!;
+    [Parameter] public ApplicationResponseDto? Clinic { get; set; }
+    [Parameter] public string? FallbackClinicName { get; set; }
+    [Parameter] public bool HideLetterheadOnPrint { get; set; }
+
+    // Same UHID derivation as PrescriptionPrint.razor.
+    private string Uhid => $"CC-{Card.PatientId.ToString("N")[..8].ToUpperInvariant()}";
+
+    private static string Date(DateOnly? date) => date?.ToString("dd MMM yyyy") ?? "—";
+}

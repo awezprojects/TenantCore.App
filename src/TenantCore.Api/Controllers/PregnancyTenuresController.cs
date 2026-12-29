@@ -14,11 +14,13 @@ namespace TenantCore.Api.Controllers;
 [Authorize(Policy = AuthPolicies.RequireAuthenticated)]
 public class PregnancyTenuresController(ISender sender) : ClinicControllerBase
 {
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet("overdue")]
     [ProducesResponseType(typeof(IEnumerable<PregnancyTenureSummaryDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetOverdue(CancellationToken ct)
         => Ok(await sender.Send(new GetOverdueEddPatientsQuery(GetApplicationId()), ct));
 
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet("active/{patientId:guid}")]
     [ProducesResponseType(typeof(PregnancyTenureDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
@@ -28,6 +30,7 @@ public class PregnancyTenuresController(ISender sender) : ClinicControllerBase
         return result is null ? NoContent() : Ok(result);
     }
 
+    [Authorize(Policy = AuthPolicies.RequireClinicStaff)] // DEF-IPDC-04: patient data — not for Nurse-only users
     [HttpGet("patient/{patientId:guid}")]
     [ProducesResponseType(typeof(IEnumerable<PregnancyTenureDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetForPatient(Guid patientId, CancellationToken ct)

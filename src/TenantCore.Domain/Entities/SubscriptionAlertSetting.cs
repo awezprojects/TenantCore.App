@@ -40,7 +40,9 @@ public class SubscriptionAlertSetting : AuditableEntity
             BodyMessage = bodyMessage,
             IsEnabled = true,
             DisplayOrder = displayOrder,
-            CreatedAt = DateTime.UtcNow
+            // Fixed, not UtcNow: HasData compares this value on every model build, so a moving
+            // timestamp makes EF add an UpdateData for these rows to every new migration.
+            CreatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
         };
 
     public void Apply(string subject, string headline, string bodyMessage, bool isEnabled, int displayOrder)

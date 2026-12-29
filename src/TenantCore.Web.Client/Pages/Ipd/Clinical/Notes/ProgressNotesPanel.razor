@@ -1,0 +1,225 @@
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+@inject IIpdNotesApiClient NotesClient
+@inject IObstetricApiClient ObstetricClient
+@inject IToastService Toast
+
+@* ipd-clinical-flow (spec §3): the doctor's progress (clinical) notes — vitals, findings and five
+   master-list lists. Doctors write; everyone in the care team reads. *@
+
+<div class="np-head">
+    <div class="np-title">Progress notes</div>
+    @if (Context.DoctorCanWrite)
+    {
+        <button class="opd-btn-primary" @onclick="OpenNew">+ Add progress note</button>
+    }
+</div>
+
+@if (_loading)
+{
+    <div class="opd-empty" style="padding:20px 0;">Loading…</div>
+}
+else if (_rows.Count == 0)
+{
+    <div class="opd-empty" style="padding:20px 0;">No progress notes yet.</div>
+}
+else
+{
+    @foreach (var row in _rows.OrderByDescending(r => r.RecordedAt))
+    {
+        <div class="pn-card">
+            <div class="pn-card-head">
+                <div>
+                    <span style="font-weight:800;">@DateTimeHelper.ToLocalString(row.RecordedAt)</span>
+                    <span style="color:#475569;"> · seen by @row.SeenByDoctorName</span>
+                    <span style="color:#94A3B8;font-size:11px;"> · entered by @row.RecordedByName</span>
+                </div>
+                @if (Context.DoctorCanWrite)
+                {
+                    <div style="display:flex;gap:6px;">
+                        <button class="opd-btn" @onclick="() => OpenEdit(row)">Edit</button>
+                        <button class="opd-btn delete-btn" @onclick="() => _confirmDelete = row">Delete</button>
+                    </div>
+                }
+            </div>
+            <div class="pn-vitals">
+                @if (!string.IsNullOrWhiteSpace(row.GeneralCondition)) { <span><b>GC</b> @row.GeneralCondition</span> }
+                @if (row.TemperatureF is decimal t) { <span><b>T</b> @t.ToString("0.0") °F</span> }
+                @if (row.PulsePerMin is int p) { <span><b>P</b> @p/min</span> }
+                @if (row.BpSystolic is not null || row.BpDiastolic is not null) { <span><b>BP</b> @(row.BpSystolic?.ToString() ?? "—")/@(row.BpDiastolic?.ToString() ?? "—")</span> }
+                @if (row.Spo2Percent is int s) { <span><b>O2</b> @s%</span> }
+                @if (!string.IsNullOrWhiteSpace(row.Cvs)) { <span><b>CVS</b> @row.Cvs</span> }
+                @if (!string.IsNullOrWhiteSpace(row.Rs)) { <span><b>RS</b> @row.Rs</span> }
+            </div>
+            @foreach (var group in row.Items.GroupBy(i => i.Section))
+            {
+                <div class="pn-list"><b>@ListLabel(group.Key):</b> @string.Join("; ", group.OrderBy(i => i.SortOrder).Select(i => i.Value))</div>
+            }
+        </div>
+    }
+}
+
+<AppModal Visible="_editing" VisibleChanged="v => _editing = v" Title="@(_editId is null ? "Add progress note" : "Edit progress note")" Size="xl">
+    <ChildContent>
+    <div class="np-form">
+        <label><span>Date &amp; time</span><input type="datetime-local" class="opd-search-input" @bind="_recordedLocal" /></label>
+        <label><span>Doctor who saw the case</span>
+            <input class="opd-search-input" maxlength="150" list="pn-doctors" @bind="_seenBy" />
+            <datalist id="pn-doctors">@foreach (var d in Context.DoctorSuggestions()) { <option value="@d"></option> }</datalist>
+        </label>
+        <label class="np-wide"><span>General condition</span><input class="opd-search-input" maxlength="256" @bind="_gc" /></label>
+        <label><span>Temperature (°F)</span><input type="number" step="0.1" min="90" max="110" class="opd-search-input" @bind="_temp" /></label>
+        <label><span>Pulse (/min)</span><input type="number" min="20" max="250" class="opd-search-input" @bind="_pulse" /></label>
+        <label><span>BP systolic</span><input type="number" min="50" max="260" class="opd-search-input" @bind="_sys" /></label>
+        <label><span>BP diastolic</span><input type="number" min="20" max="160" class="opd-search-input" @bind="_dia" /></label>
+        <label><span>O2 / SpO2 (%)</span><input type="number" min="50" max="100" class="opd-search-input" @bind="_spo2" /></label>
+        <label><span>CVS</span><input class="opd-search-input" maxlength="256" @bind="_cvs" /></label>
+        <label><span>RS</span><input class="opd-search-input" maxlength="256" @bind="_rs" /></label>
+    </div>
+    <div class="pn-chip-grid">
+        @foreach (var section in Sections)
+        {
+            <div>
+                <HistoryChipField Icon="" Label="@ListLabel(section)" Type="section" SelectedItems="_items[section]"
+                                  LookupItems="Context.Lookups" OnItemCreated="OnLookupCreated" />
+            </div>
+        }
+    </div>
+    </ChildContent>
+    <Footer>
+        <button class="opd-btn" @onclick="() => _editing = false">Cancel</button>
+        <button class="opd-btn-primary" disabled="@_saving" @onclick="SaveAsync">@(_saving ? "Saving…" : "Save")</button>
+    </Footer>
+</AppModal>
+
+<ConfirmDialog Visible="@(_confirmDelete is not null)" Title="Delete progress note" IsBusy="_saving"
+               OnConfirm="DeleteAsync" OnCancel="() => _confirmDelete = null">
+    <p>Delete this progress note? It is hidden from the record and prints, but kept in the audit trail.</p>
+</ConfirmDialog>
+
+<style>
+    .pn-card { background:#fff; border:1px solid #E2E8F0; border-radius:12px; padding:12px 14px; margin-bottom:10px; font-size:13px; }
+    .pn-card-head { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:6px; }
+    .pn-vitals { display:flex; flex-wrap:wrap; gap:6px 16px; margin-bottom:4px; }
+    .pn-list { color:#334155; }
+    .pn-chip-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:14px; margin-top:14px; }
+    @@media (max-width: 900px) { .pn-chip-grid { grid-template-columns:1fr; } }
+</style>
+
+@code {
+    [Parameter, EditorRequired] public IpdNotesContext Context { get; set; } = default!;
+
+    private static readonly HistoryItemType[] Sections =
+    [
+        HistoryItemType.PresentingComplaint, HistoryItemType.PerAbdomen, HistoryItemType.PerVaginum,
+        HistoryItemType.BabyDetail, HistoryItemType.Instruction
+    ];
+
+    private List<IpdClinicalNoteDto> _rows = [];
+    private readonly Dictionary<HistoryItemType, List<string>> _items = Sections.ToDictionary(s => s, _ => new List<string>());
+    private readonly List<HistoryLookupItemDto> _pendingLookups = [];
+    private bool _loading = true, _saving, _editing;
+    private Guid? _editId;
+    private DateTime _recordedLocal;
+    private string? _seenBy, _gc, _cvs, _rs;
+    private decimal? _temp;
+    private int? _pulse, _sys, _dia, _spo2;
+    private IpdClinicalNoteDto? _confirmDelete;
+
+    private static string ListLabel(HistoryItemType type) => type == HistoryItemType.PresentingComplaint
+        ? "Complaints"
+        : HistoryItemTypeLabels.Label(type);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await NotesClient.GetClinicalNotesAsync(Context.IpdRegistrationId);
+        if (response.Success && response.Data is not null) _rows = response.Data.ToList();
+        else Toast.ShowError(response.Message ?? "Progress notes could not be loaded.");
+        _loading = false;
+    }
+
+    private void OpenNew()
+    {
+        _editId = null;
+        _recordedLocal = IpdNotesContext.NowLocalForInput();
+        _seenBy = Context.CurrentUserName;
+        _gc = _cvs = _rs = null;
+        _temp = null;
+        _pulse = _sys = _dia = _spo2 = null;
+        foreach (var list in _items.Values) list.Clear();
+        _editing = true;
+    }
+
+    private void OpenEdit(IpdClinicalNoteDto row)
+    {
+        _editId = row.Id;
+        _recordedLocal = IpdNotesContext.ToLocalInput(row.RecordedAt);
+        (_seenBy, _gc, _cvs, _rs) = (row.SeenByDoctorName, row.GeneralCondition, row.Cvs, row.Rs);
+        (_temp, _pulse, _sys, _dia, _spo2) = (row.TemperatureF, row.PulsePerMin, row.BpSystolic, row.BpDiastolic, row.Spo2Percent);
+        foreach (var section in Sections)
+            _items[section] = row.Items.Where(i => i.Section == section).OrderBy(i => i.SortOrder).Select(i => i.Value).ToList();
+        _editing = true;
+    }
+
+    private void OnLookupCreated(HistoryLookupItemDto pending)
+    {
+        Context.Lookups.Add(pending);
+        _pendingLookups.Add(pending);
+    }
+
+    private async Task SaveAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_seenBy))
+        {
+            Toast.ShowWarning("Enter the doctor who saw the case.");
+            return;
+        }
+
+        _saving = true;
+        var request = new SaveIpdClinicalNoteRequest(
+            _recordedLocal.ToUniversalTime(), _seenBy.Trim(), _gc, _temp, _pulse, _sys, _dia, _spo2, _cvs, _rs,
+            _items.SelectMany(kv => kv.Value.Select(v => new SaveIpdNoteItem(kv.Key, v))).ToList());
+        var response = _editId is { } id
+            ? await NotesClient.UpdateClinicalNoteAsync(Context.IpdRegistrationId, id, request)
+            : await NotesClient.CreateClinicalNoteAsync(Context.IpdRegistrationId, request);
+        _saving = false;
+
+        if (!response.Success || response.Data is null)
+        {
+            Toast.ShowError(response.Message ?? "The progress note could not be saved.");
+            return;
+        }
+
+        _rows.RemoveAll(r => r.Id == response.Data.Id);
+        _rows.Add(response.Data);
+        _editing = false;
+        Toast.ShowSuccess("Progress note saved.");
+        await PersistPendingLookupsAsync();
+    }
+
+    // Typed values still selected are added to the clinic's master list (best effort).
+    private async Task PersistPendingLookupsAsync()
+    {
+        foreach (var pending in _pendingLookups.ToList())
+        {
+            if (!_items.TryGetValue(pending.Type, out var selected) ||
+                !selected.Contains(pending.Value, StringComparer.OrdinalIgnoreCase)) continue;
+
+            var r = await ObstetricClient.AddHistoryLookupItemAsync(new AddHistoryLookupItemDto(pending.Type, pending.Value));
+            if (r.Success) _pendingLookups.Remove(pending);
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_confirmDelete is null) return;
+        var row = _confirmDelete;
+        _saving = true;
+        var response = await NotesClient.DeleteClinicalNoteAsync(Context.IpdRegistrationId, row.Id);
+        _saving = false;
+        _confirmDelete = null;
+
+        if (response.Success) { _rows.RemoveAll(r => r.Id == row.Id); Toast.ShowSuccess("Progress note deleted."); }
+        else Toast.ShowError(response.Message ?? "The progress note could not be deleted.");
+    }
+}

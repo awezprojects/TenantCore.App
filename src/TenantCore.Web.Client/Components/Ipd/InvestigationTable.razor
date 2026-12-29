@@ -1,0 +1,35 @@
+@using TenantCore.Web.Client.Helpers
+
+@* ipd-clinical-flow: investigation values as a test × date grid — used on the discharge card
+   (spec §4 "investigation values follow the card") and in the discharge pack. *@
+
+@{
+    var sets = Sets.OrderBy(s => s.RecordedAt).ToList();
+    var tests = sets.SelectMany(s => s.Values).Select(v => (v.TestCode, v.TestName)).Distinct()
+        .OrderBy(t => LabTestCatalogue.Order(t.TestCode)).ThenBy(t => t.TestName).ToList();
+}
+
+<table style="width:100%;border-collapse:collapse;font-size:11.5px;">
+    <tr>
+        <th style="border:1px solid #CBD5E1;padding:3px 6px;text-align:left;background:#F8FAFC;">Test</th>
+        @foreach (var s in sets)
+        {
+            <th style="border:1px solid #CBD5E1;padding:3px 6px;text-align:left;background:#F8FAFC;white-space:nowrap;">@DateTimeHelper.ToLocalString(s.RecordedAt, "dd MMM")</th>
+        }
+    </tr>
+    @foreach (var t in tests)
+    {
+        <tr>
+            <td style="border:1px solid #CBD5E1;padding:3px 6px;font-weight:600;">@t.TestName</td>
+            @foreach (var s in sets)
+            {
+                var v = s.Values.FirstOrDefault(x => x.TestCode == t.TestCode && x.TestName == t.TestName);
+                <td style="border:1px solid #CBD5E1;padding:3px 6px;">@(v is null ? "" : LabValueText.Format(v.Value, v.Unit))</td>
+            }
+        </tr>
+    }
+</table>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<IpdLabResultSetDto> Sets { get; set; } = [];
+}

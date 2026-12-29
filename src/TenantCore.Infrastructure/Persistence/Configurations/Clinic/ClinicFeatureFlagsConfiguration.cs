@@ -33,6 +33,11 @@ internal sealed class ClinicFeatureFlagsConfiguration : IEntityTypeConfiguration
         // DEF-IPD-26 (15-Nov). 0 = unlimited (today's behavior — unchanged until a Clinic Admin opts in).
         builder.Property(f => f.IpdCancelWindowMinutes).IsRequired().HasDefaultValue(0);
 
+        // ipd-clinical-flow Q1. Deliberately NO model default: "None" (0) is a real choice, and a
+        // HasDefaultValue would silently replace it on insert. Existing rows get the spec default
+        // (15 = Card|ClinicalNotes|Investigations|Procedures) via the migration's AddColumn only.
+        builder.Property(f => f.DischargePackDefaultSections).IsRequired();
+
         builder.Property(f => f.CreatedAt).IsRequired();
         builder.Property(f => f.RowVersion).IsRowVersion();
     }

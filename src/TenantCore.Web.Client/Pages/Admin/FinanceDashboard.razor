@@ -486,10 +486,10 @@
     // ClinicLanding) always wins — a Doctor + Clinic Admin user who chose "Doctor" must see only
     // their own collection even though they also hold the admin role (the previous behavior kept
     // showing them every doctor's data because it checked raw role membership instead). When no
-    // explicit admin/doctor panel choice was made for this session (ClinicLanding only sets
-    // ActivePanel="Doctor" for a clinic the user owns — an ordinary employed doctor who isn't
-    // also that clinic's admin lands on ActivePanel="Other"), fall back to role membership: a
-    // Doctor who holds no finance-manager role is still a doctor-only view.
+    // explicit admin/doctor panel choice was made for this session (ClinicLanding sets
+    // ActivePanel="Doctor" via "Doctor Panel", and since DEF-IPDC-03 also for a doctor with no admin
+    // or reception role; a doctor who also holds a reception role lands on ActivePanel="Other"),
+    // fall back to role membership: a Doctor who holds no finance-manager role is still a doctor-only view.
     private bool _isDoctorView
     {
         get

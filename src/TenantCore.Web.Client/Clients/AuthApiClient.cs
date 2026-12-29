@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using TenantCore.Shared.Dtos.Auth;
+using TenantCore.Web.Client.Helpers;
 using TenantCore.Web.Client.Services;
 
 namespace TenantCore.Web.Client.Clients;
@@ -179,7 +180,10 @@ public class AuthApiClient(HttpClient httpClient, AuthStateService authState) : 
     {
         try
         {
-            using var requestMessage = new HttpRequestMessage(HttpMethod.Post, $"{BaseRoute}/reset-password?userId={userId}")
+            // FND-SEC-02: Auth binds the whole request from the body, so the user id goes there too.
+            // It was only in the query string and arrived as Guid.Empty, so no reset could succeed.
+            request.UserId = userId;
+            using var requestMessage = new HttpRequestMessage(HttpMethod.Post, $"{BaseRoute}/reset-password")
             {
                 Content = JsonContent.Create(request, options: JsonOptions)
             };
@@ -396,11 +400,11 @@ public class AuthApiClient(HttpClient httpClient, AuthStateService authState) : 
         }
     }
 
-    public async Task<ApiResponse<List<UserSearchResultDto>>> SearchUsersByEmailAsync(string email)
+    public async Task<ApiResponse<List<UserSearchResultDto>>> SearchUsersByEmailAsync(string email, Guid? applicationId = null)
     {
         try
         {
-            using var requestMessage = new HttpRequestMessage(HttpMethod.Get, $"{BaseRoute}/user/search?email={Uri.EscapeDataString(email)}");
+            using var requestMessage = new HttpRequestMessage(HttpMethod.Get, $"{BaseRoute}/user/search?email={Uri.EscapeDataString(email)}" + (applicationId is { } appId ? $"&applicationId={appId}" : ""));
             SetAuthorizationHeader(requestMessage);
             IncludeCookies(requestMessage);
 
@@ -439,7 +443,8 @@ public class AuthApiClient(HttpClient httpClient, AuthStateService authState) : 
             return new ApiResponse<T>
             {
                 Success = response.IsSuccessStatusCode,
-                Message = response.IsSuccessStatusCode ? "Success" : $"Request failed with status {response.StatusCode}"
+                // OBS-IPDC-09: was "Request failed with status TooManyRequests" on a rate-limited login.
+                Message = response.IsSuccessStatusCode ? "Success" : HttpFailureMessages.ForEmptyBody(response.StatusCode)
             };
         }
 
@@ -470,7 +475,7 @@ public class AuthApiClient(HttpClient httpClient, AuthStateService authState) : 
             return result ?? new ApiResponse
             {
                 Success = response.IsSuccessStatusCode,
-                Message = response.IsSuccessStatusCode ? "Success" : "Request failed"
+                Message = response.IsSuccessStatusCode ? "Success" : HttpFailureMessages.ForEmptyBody(response.StatusCode)
             };
         }
         catch
@@ -478,7 +483,7 @@ public class AuthApiClient(HttpClient httpClient, AuthStateService authState) : 
             return new ApiResponse
             {
                 Success = response.IsSuccessStatusCode,
-                Message = response.IsSuccessStatusCode ? "Success" : "Request failed"
+                Message = response.IsSuccessStatusCode ? "Success" : HttpFailureMessages.ForEmptyBody(response.StatusCode)
             };
         }
     }

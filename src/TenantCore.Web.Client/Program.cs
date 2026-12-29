@@ -63,6 +63,22 @@ builder.Services.AddHttpClient<IApplicationApiClient, ApplicationApiClient>(clie
     client.BaseAddress = new Uri(tenantApiBaseUrl);
 }).AddHttpMessageHandler<ClinicAuthorizationHandler>();
 
+// ipd-clinical-flow: IPD clinical record / discharge card, and the clinical registers
+builder.Services.AddHttpClient<IIpdClinicalApiClient, IpdClinicalApiClient>(client =>
+{
+    client.BaseAddress = new Uri(tenantApiBaseUrl);
+}).AddHttpMessageHandler<ClinicAuthorizationHandler>();
+
+builder.Services.AddHttpClient<IIpdClinicalReportApiClient, IpdClinicalReportApiClient>(client =>
+{
+    client.BaseAddress = new Uri(tenantApiBaseUrl);
+}).AddHttpMessageHandler<ClinicAuthorizationHandler>();
+
+builder.Services.AddHttpClient<IIpdNotesApiClient, IpdNotesApiClient>(client =>
+{
+    client.BaseAddress = new Uri(tenantApiBaseUrl);
+}).AddHttpMessageHandler<ClinicAuthorizationHandler>();
+
 // Register Medicine API Client
 builder.Services.AddHttpClient<IMedicineApiClient, MedicineApiClient>(client =>
 {

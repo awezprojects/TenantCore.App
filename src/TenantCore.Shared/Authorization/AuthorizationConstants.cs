@@ -25,6 +25,18 @@ public static class AppRoles
     // All active clinic staff — reception + clinical combined (e.g. update OPD status)
     public static readonly string[] ClinicStaffRoles =
         [Receptionist, Doctor, ClinicAdmin, ClinicManager, SystemAdmin];
+
+    // ipd-clinical-flow D4: nurses are deliberately NOT added to ClinicStaffRoles — that group
+    // already guards discharge, IPD reports and OPD status changes. These two groups exist only
+    // for the IPD clinical endpoints.
+
+    // Roles that can write nursing notes, vitals charts and the drug chart
+    public static readonly string[] NursingRoles =
+        [Nurse, Doctor, ClinicAdmin, ClinicManager, SystemAdmin];
+
+    // Everyone involved in an inpatient's care — read and print IPD clinical data
+    public static readonly string[] IpdCareTeamRoles =
+        [Nurse, Receptionist, Doctor, ClinicAdmin, ClinicManager, SystemAdmin];
 }
 
 public static class AuthPolicies
@@ -49,6 +61,12 @@ public static class AuthPolicies
 
     // All clinic staff — reception + clinical (e.g. OPD status updates by any staff)
     public const string RequireClinicStaff = "RequireClinicStaff";
+
+    // Nurse + Doctor + Clinic Admin + Clinic Manager — nursing notes, vitals, drug chart (ipd-clinical-flow)
+    public const string RequireNursing = "RequireNursing";
+
+    // Nurse + Receptionist + Doctor + admins — read/print IPD clinical data (ipd-clinical-flow)
+    public const string RequireIpdCareTeam = "RequireIpdCareTeam";
 
     // System Admin only — genuine cross-tenant/platform operations (e.g. listing every clinic
     // in the system). Not scoped to any single applicationId, so ClinicRoleRequirement (which

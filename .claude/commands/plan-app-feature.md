@@ -5,6 +5,16 @@ TenantCore.App is a multi-tenant clinic management system built with Clean Archi
 > **Claude Code note:** Claude Code auto-loads `CLAUDE.md` but **not** `.clinerules`. If `.clinerules` is not already in context, read it once now before Step 0.
 > All paths in this command are relative to the `TenantCore.App/` repo root. If running from the workspace root (via `/plan-feature`), prefix them with `TenantCore.App/`.
 
+## Who does each step (subagents)
+
+| Step | Done by | What to pass it |
+|---|---|---|
+| 0–1 analysis, then the Step 2 brief | **feature-planner**, phase `brief` | repo root, this file's path, `$ARGUMENTS` |
+| Step 2 approval gate | **this session** | Show the brief the planner returned, word for word. Stop and wait for the user. |
+| 3–4 write PLAN.md | **feature-planner**, phase `write` | the approved brief + the user's answers. Continue the same planner with SendMessage if you can; otherwise start a new one with that input. |
+
+The steps below are what the planner follows. If the subagent isn't available in this session, do the steps yourself.
+
 ---
 
 ## Step 0 — Verify state snapshot and read registry

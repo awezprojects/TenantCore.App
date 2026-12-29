@@ -1,0 +1,34 @@
+@* ipd-clinical-flow: doctor footer for IPD prints — name, qualification, speciality and
+   registration number (spec §4 footer, §6 certificate). *@
+
+<div style="margin-top:42px; text-align:right; font-size:12.5px; color:#0F172A;">
+    <div style="display:inline-block; min-width:220px; text-align:center;">
+        <div style="border-top:1px solid #94A3B8; padding-top:6px; font-weight:700;">Dr. @DisplayName</div>
+        @if (!string.IsNullOrWhiteSpace(Qualification))
+        {
+            <div style="color:#475569;">@Qualification</div>
+        }
+        @if (!string.IsNullOrWhiteSpace(Speciality))
+        {
+            <div style="color:#475569;">@Speciality</div>
+        }
+        @if (!string.IsNullOrWhiteSpace(RegistrationNumber))
+        {
+            <div style="color:#475569;">Reg. No: @RegistrationNumber</div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public string DoctorName { get; set; } = string.Empty;
+    [Parameter] public string? Qualification { get; set; }
+    [Parameter] public string? Speciality { get; set; }
+    [Parameter] public string? RegistrationNumber { get; set; }
+
+    // Avoid "Dr. Dr. Rao" when the stored name already carries the title. Removes only a
+    // leading "Dr" / "Dr." prefix followed by whitespace — never letters of the name itself.
+    private static readonly System.Text.RegularExpressions.Regex TitlePrefix =
+        new(@"^\s*dr\.?\s+", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    private string DisplayName => TitlePrefix.Replace(DoctorName ?? string.Empty, string.Empty).Trim();
+}

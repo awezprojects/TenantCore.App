@@ -1,5 +1,21 @@
 You are implementing a planned feature for **TenantCore.App**. $ARGUMENTS is the feature name (matches the folder under `plan/`).
 
+## Who does each step (subagents)
+
+You (this session) run the workflow and hand each block of work to a subagent. Give every subagent the repo root, this file's path, the step numbers and `$ARGUMENTS`. Subagents don't see this conversation.
+
+| Step | Done by |
+|---|---|
+| 1–3 load the plan, verify it, print the pre-execution summary | **this session** |
+| 4 implement, then 6 multi-tenancy verification | **feature-developer** |
+| 5 unit tests | **feature-tester** |
+| Test failures caused by production code | Send the tester's report to **feature-developer**, then re-run **feature-tester**. At most 2 rounds; then stop and report. |
+| 7 migration reminder | **this session** prints the command the developer returned. Never run it. |
+| 8 state snapshot, 9 feature registry | **quick-helper**, given the developer's file table and the new DbSets/registrations |
+| 10 summary | **this session**, from the subagents' results |
+
+The steps below are what each subagent follows. If a subagent isn't available in this session, do that step yourself.
+
 ---
 
 ## Step 1 — Load the plan and context (do NOT re-read the ADRs)

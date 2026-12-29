@@ -129,28 +129,28 @@ public sealed class AuthApplicationService(
     {
         using var client = CreateClient();
         var response = await client.PostAsync($"api/Application/{applicationId}/users/{userId}/assign?roleId={roleId}&assignedBy={assignedBy}", null, cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
+        await EnsureApiBodySuccessAsync(response, cancellationToken);
     }
 
     public async Task AddApplicationUserMappingAsync(Guid applicationId, Guid userId, Guid assignedBy, CancellationToken cancellationToken = default)
     {
         using var client = CreateClient();
         var response = await client.PostAsync($"api/Application/{applicationId}/users/{userId}/mapping?assignedBy={assignedBy}", null, cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
+        await EnsureApiBodySuccessAsync(response, cancellationToken);
     }
 
     public async Task RemoveUserFromApplicationAsync(Guid applicationId, Guid userId, Guid removedBy, CancellationToken cancellationToken = default)
     {
         using var client = CreateClient();
         var response = await client.DeleteAsync($"api/Application/{applicationId}/users/{userId}?removedBy={removedBy}", cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
+        await EnsureApiBodySuccessAsync(response, cancellationToken);
     }
 
     public async Task DeleteApplicationAsync(Guid applicationId, CancellationToken cancellationToken = default)
     {
         using var client = CreateClient();
         var response = await client.DeleteAsync($"api/Application/{applicationId}", cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
+        await EnsureApiBodySuccessAsync(response, cancellationToken);
     }
 
     public async Task ToggleApplicationStatusAsync(Guid applicationId, Guid modifiedBy, bool isActive, CancellationToken cancellationToken = default)
@@ -162,7 +162,7 @@ public sealed class AuthApplicationService(
         };
         request.Headers.Add("X-ClinicApp-Id", applicationId.ToString());
         var response = await client.SendAsync(request, cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
+        await EnsureApiBodySuccessAsync(response, cancellationToken);
     }
 
     public async Task ToggleUserApplicationMappingAsync(Guid applicationId, Guid userId, Guid modifiedBy, bool isActive, CancellationToken cancellationToken = default)
@@ -174,7 +174,7 @@ public sealed class AuthApplicationService(
         };
         request.Headers.Add("X-ClinicApp-Id", applicationId.ToString());
         var response = await client.SendAsync(request, cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
+        await EnsureApiBodySuccessAsync(response, cancellationToken);
     }
 
     public async Task ChangeUserRoleAsync(Guid applicationId, Guid userId, Guid modifiedBy, Guid newRoleId, CancellationToken cancellationToken = default)
@@ -186,7 +186,7 @@ public sealed class AuthApplicationService(
         };
         request.Headers.Add("X-ClinicApp-Id", applicationId.ToString());
         var response = await client.SendAsync(request, cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
+        await EnsureApiBodySuccessAsync(response, cancellationToken);
     }
 
     public async Task InviteExistingUserAsync(Guid invitedBy, InviteExistingUserRequestDto request, CancellationToken cancellationToken = default)
@@ -234,7 +234,7 @@ public sealed class AuthApplicationService(
         var response = await client.PostAsync(
             $"api/Application/{applicationId}/invitations/{invitationId}/reinvite?reinvitedBy={reinvitedBy}",
             null, cancellationToken);
-        await EnsureSuccessAsync(response, cancellationToken);
+        await EnsureApiBodySuccessAsync(response, cancellationToken);
     }
 
     private async Task<T> ParseRequiredAsync<T>(HttpResponseMessage response, CancellationToken cancellationToken)
@@ -267,18 +267,6 @@ public sealed class AuthApplicationService(
         }
     }
 
-    private async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
-    {
-        if (!response.IsSuccessStatusCode)
-        {
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            logger.LogWarning("Auth API returned {StatusCode}: {Body}", (int)response.StatusCode, body);
-            var error = new AuthApiException((int)response.StatusCode, DescribeAuthFailure(response.StatusCode));
-            await LogAuthCallFailureAsync(error, response.StatusCode, cancellationToken);
-            throw error;
-        }
-    }
-
     // User-safe message only — the actual upstream body (which can contain internal details such
     // as raw EF Core exception text) is logged above, never surfaced to the client (DEF-UM-03).
     private static string DescribeAuthFailure(System.Net.HttpStatusCode statusCode) => statusCode switch
@@ -292,6 +280,9 @@ public sealed class AuthApplicationService(
 
     // Auth API always returns HTTP 200. This helper also checks the JSON body's
     // Success field so business errors (duplicate invite, etc.) surface correctly.
+    // FND-SEC-01: every mutation uses it now. Assign, map, remove, delete, status, role change and
+    // re-invite checked only the HTTP status, so Auth's refusals (e.g. "last active Clinic Admin")
+    // came back to the UI as "… successfully" while nothing had changed.
     private async Task EnsureApiBodySuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         var body = await response.Content.ReadAsStringAsync(cancellationToken);

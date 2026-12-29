@@ -1,0 +1,144 @@
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+@inject IIpdClinicalApiClient IpdClinicalClient
+@inject IJSRuntime JS
+@inject IToastService Toast
+
+@* ipd-clinical-flow (spec §3 "Documents", D9): files attached to the admission. Uploads stay
+   possible after the clinical record is finalized (outside reports arrive late); downloads go
+   through the authenticated API — no storage link is ever shown. *@
+
+<div class="np-head">
+    <div class="np-title">Documents</div>
+</div>
+
+@if (CanUpload)
+{
+    <div style="background:#fff;border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;margin-bottom:12px;">
+        <div class="np-form">
+            <label><span>Document name</span><input class="opd-search-input" maxlength="150" placeholder="e.g. USG report" @bind="_displayName" /></label>
+            <label><span>Date &amp; time</span><input type="datetime-local" class="opd-search-input" @bind="_recordedLocal" /></label>
+            <label class="np-wide"><span>File (PDF, JPG or PNG, up to 10 MB)</span>
+                <InputFile OnChange="OnFileChosen" accept=".pdf,.jpg,.jpeg,.png" /></label>
+        </div>
+        <div style="text-align:right;margin-top:8px;">
+            <button class="opd-btn-primary" disabled="@(_saving || _file is null || string.IsNullOrWhiteSpace(_displayName))" @onclick="UploadAsync">@(_saving ? "Uploading…" : "Upload")</button>
+        </div>
+    </div>
+}
+
+<div class="opd-table-card">
+    <table class="opd-table">
+        <thead><tr><th>Date</th><th>Name</th><th>Type</th><th>Size</th><th>Uploaded by</th><th style="width:160px;"></th></tr></thead>
+        <tbody>
+            @if (_loading) { <tr><td colspan="6" class="opd-empty">Loading…</td></tr> }
+            else if (_rows.Count == 0) { <tr><td colspan="6" class="opd-empty">No documents attached.</td></tr> }
+            else
+            {
+                @foreach (var d in _rows.OrderByDescending(x => x.RecordedAt))
+                {
+                    <tr>
+                        <td>@DateTimeHelper.ToLocalString(d.RecordedAt)</td>
+                        <td style="font-weight:600;">@d.DisplayName</td>
+                        <td>@(d.ContentType == "application/pdf" ? "PDF" : "Image")</td>
+                        <td>@Size(d.SizeBytes)</td>
+                        <td style="font-size:11px;color:#64748B;">@d.RecordedByName</td>
+                        <td>
+                            <button class="opd-btn" @onclick="() => DownloadAsync(d)">Download</button>
+                            @if (CanDelete)
+                            {
+                                <button class="opd-btn delete-btn" @onclick="() => _confirmDelete = d">Delete</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            }
+        </tbody>
+    </table>
+</div>
+
+<ConfirmDialog Visible="@(_confirmDelete is not null)" Title="Delete document" IsBusy="_saving"
+               OnConfirm="DeleteAsync" OnCancel="() => _confirmDelete = null">
+    <p>Delete "@_confirmDelete?.DisplayName"? It is hidden from the admission, but the file is kept in the audit trail.</p>
+</ConfirmDialog>
+
+@code {
+    [Parameter, EditorRequired] public IpdNotesContext Context { get; set; } = default!;
+
+    private const long MaxBytes = 10 * 1024 * 1024;
+
+    private List<IpdDocumentDto> _rows = [];
+    private bool _loading = true, _saving;
+    private IBrowserFile? _file;
+    private string? _displayName;
+    private DateTime _recordedLocal = IpdNotesContext.NowLocalForInput();
+    private IpdDocumentDto? _confirmDelete;
+
+    private bool IsCancelled => Context.Registration.Status == IpdStatus.Cancelled;
+    private bool CanUpload => !IsCancelled;
+    private bool CanDelete => Context.CanWriteDoctorNotes && !IsCancelled;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await IpdClinicalClient.GetDocumentsAsync(Context.IpdRegistrationId);
+        if (response.Success && response.Data is not null) _rows = response.Data.ToList();
+        else Toast.ShowError(response.Message ?? "Documents could not be loaded.");
+        _loading = false;
+    }
+
+    private void OnFileChosen(InputFileChangeEventArgs e)
+    {
+        _file = e.File;
+        if (_file.Size > MaxBytes)
+        {
+            Toast.ShowWarning("The file is larger than 10 MB.");
+            _file = null;
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_displayName))
+            _displayName = Path.GetFileNameWithoutExtension(_file.Name);
+    }
+
+    private async Task UploadAsync()
+    {
+        if (_file is null || string.IsNullOrWhiteSpace(_displayName)) return;
+
+        _saving = true;
+        await using var stream = _file.OpenReadStream(MaxBytes);
+        var response = await IpdClinicalClient.UploadDocumentAsync(Context.IpdRegistrationId, stream, _file.Name,
+            string.IsNullOrWhiteSpace(_file.ContentType) ? "application/octet-stream" : _file.ContentType,
+            _displayName.Trim(), _recordedLocal.ToUniversalTime());
+        _saving = false;
+
+        if (!response.Success || response.Data is null) { Toast.ShowError(response.Message ?? "The document could not be uploaded."); return; }
+
+        _rows.Add(response.Data);
+        _file = null;
+        _displayName = null;
+        _recordedLocal = IpdNotesContext.NowLocalForInput();
+        Toast.ShowSuccess("Document uploaded.");
+    }
+
+    private async Task DownloadAsync(IpdDocumentDto d)
+    {
+        var response = await IpdClinicalClient.DownloadDocumentAsync(Context.IpdRegistrationId, d.Id);
+        if (!response.Success) { Toast.ShowError(response.Message ?? "The document could not be downloaded."); return; }
+
+        var (bytes, contentType, fileName) = response.Data;
+        await JS.InvokeVoidAsync("ccDownloadBinaryFile", fileName, Convert.ToBase64String(bytes), contentType);
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_confirmDelete is null) return;
+        var d = _confirmDelete;
+        _saving = true;
+        var response = await IpdClinicalClient.DeleteDocumentAsync(Context.IpdRegistrationId, d.Id);
+        _saving = false;
+        _confirmDelete = null;
+        if (response.Success) { _rows.RemoveAll(x => x.Id == d.Id); Toast.ShowSuccess("Document deleted."); }
+        else Toast.ShowError(response.Message ?? "The document could not be deleted.");
+    }
+
+    private static string Size(long bytes) => bytes >= 1024 * 1024 ? $"{bytes / 1024d / 1024d:0.0} MB" : $"{Math.Max(1, bytes / 1024)} KB";
+}

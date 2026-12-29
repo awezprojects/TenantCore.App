@@ -183,6 +183,9 @@ else if (_isAdmin)
                                     <td>
                                         <div style="display:flex;gap:4px;">
                                             <button class="cc-btn-light cc-btn-sm" @onclick="@(() => OpenViewDialog(reg))">View</button>
+                                            @* ipd-clinical-flow: clinical record, notes, discharge card *@
+                                            <button class="cc-btn-light cc-btn-sm" style="color:#1D4ED8;"
+                                                    @onclick="@(() => Navigation.NavigateTo($"/ipd/{reg.Id}/clinical"))">Clinical</button>
                                             @if (reg.Status == IpdStatus.Admitted)
                                             {
                                                 <button class="cc-btn-light cc-btn-sm" style="color:#DC2626;"
@@ -333,6 +336,9 @@ else
                                         <td>
                                             <div style="display:flex;gap:4px;">
                                                 <button class="cc-btn-light cc-btn-sm" @onclick="@(() => OpenViewDialog(reg))">View</button>
+                                            @* ipd-clinical-flow: clinical record, notes, discharge card *@
+                                            <button class="cc-btn-light cc-btn-sm" style="color:#1D4ED8;"
+                                                    @onclick="@(() => Navigation.NavigateTo($"/ipd/{reg.Id}/clinical"))">Clinical</button>
                                                 @if (reg.Status == IpdStatus.Admitted)
                                                 {
                                                     <button class="cc-btn-light cc-btn-sm" style="color:#DC2626;"

@@ -85,4 +85,41 @@ public class IpdRegistrationRepository(ClinicDbContext dbContext)
                 i.DischargeDate != null && i.DischargeDate >= fromUtc && i.DischargeDate < toUtc)
             .OrderByDescending(i => i.DischargeDate)
             .ToListAsync(ct);
+
+    public async Task<IpdRegistration?> GetForClinicAsync(Guid id, Guid applicationId, CancellationToken ct = default)
+        => await DbSet
+            .Include(i => i.Patient)
+            .AsNoTracking()
+            .FirstOrDefaultAsync(i => i.Id == id && i.ApplicationId == applicationId, ct);
+
+    public Task<bool> ExistsForClinicAsync(Guid id, Guid applicationId, CancellationToken ct = default)
+        => DbSet.AsNoTracking().AnyAsync(i => i.Id == id && i.ApplicationId == applicationId, ct);
+
+    public async Task<IReadOnlyList<IpdRegistration>> GetRegisterAsync(
+        Guid applicationId, DateTime? fromUtc, DateTime? toUtc, bool currentlyAdmitted, Guid? patientId,
+        CancellationToken ct = default)
+    {
+        var query = DbSet
+            .Include(i => i.Patient)
+            .AsNoTracking()
+            .Where(i => i.ApplicationId == applicationId);
+
+        if (currentlyAdmitted)
+        {
+            query = query.Where(i => i.Status == TenantCore.Shared.Enums.IpdStatus.Admitted);
+        }
+        else
+        {
+            // DEF-IPDC-05: a date range lists EVERY admission in it, cancelled ones included — the
+            // register is a record of what happened, and the row's status badge says "Cancelled".
+            // Only the "currently admitted" view above leaves them out.
+            if (fromUtc is not null) query = query.Where(i => i.AdmissionDate >= fromUtc);
+            if (toUtc is not null) query = query.Where(i => i.AdmissionDate < toUtc);
+        }
+
+        if (patientId is not null)
+            query = query.Where(i => i.PatientId == patientId);
+
+        return await query.OrderByDescending(i => i.AdmissionDate).ToListAsync(ct);
+    }
 }

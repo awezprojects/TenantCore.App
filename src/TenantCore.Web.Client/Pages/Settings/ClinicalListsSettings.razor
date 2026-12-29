@@ -1,0 +1,151 @@
+@page "/settings/clinical-lists"
+@layout AuthorizedLayout
+@inject IObstetricApiClient ObstetricClient
+@inject ClinicContextService ClinicContext
+@inject AuthStateService AuthState
+@inject IToastService Toast
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+
+<PageTitle>Clinical Lists - CloudClinic</PageTitle>
+
+@* ipd-clinical-flow D8 (spec §8): the master lists behind every clinical autocomplete. System
+   defaults are read-only; a clinic adds and deletes its own values. All lists come from ONE
+   fetch on open — switching list type filters in memory (workspace rule 7). *@
+
+<div class="opd-page">
+    <div class="opd-header">
+        <div>
+            <div class="opd-title">Clinical Lists</div>
+            <div class="opd-subtitle">Suggestions offered on clinical records, notes and prescriptions</div>
+        </div>
+    </div>
+
+    <div class="opd-filter-bar" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:16px;">
+        <select class="opd-search-input" style="max-width:280px;" @bind="_type">
+            @foreach (var t in Enum.GetValues<HistoryItemType>().OrderBy(HistoryItemTypeLabels.Label))
+            {
+                <option value="@t">@HistoryItemTypeLabels.Label(t)</option>
+            }
+        </select>
+        <input class="opd-search-input" style="flex:1;min-width:200px;" maxlength="256"
+               placeholder="New value for this list…" @bind="_newValue" @bind:event="oninput" />
+        <button class="opd-btn-primary" disabled="@(_saving || (_newValue?.Trim().Length ?? 0) < 2)" @onclick="AddAsync">+ Add</button>
+    </div>
+
+    <div class="opd-table-card">
+        <table class="opd-table">
+            <thead><tr><th>Value</th><th>Source</th><th style="width:120px;"></th></tr></thead>
+            <tbody>
+                @if (_loading)
+                {
+                    <tr><td colspan="3" class="opd-empty">Loading…</td></tr>
+                }
+                else if (!Current.Any())
+                {
+                    <tr><td colspan="3" class="opd-empty">No values in this list yet.</td></tr>
+                }
+                else
+                {
+                    @foreach (var item in Current)
+                    {
+                        <tr>
+                            <td>@item.Value</td>
+                            <td>
+                                @if (item.IsGlobal)
+                                {
+                                    <span style="display:inline-block;padding:2px 10px;border-radius:12px;font-size:11px;font-weight:700;background:#F1F5F9;color:#475569;">System default</span>
+                                }
+                                else
+                                {
+                                    <span style="display:inline-block;padding:2px 10px;border-radius:12px;font-size:11px;font-weight:700;background:#DBEAFE;color:#1E40AF;">This clinic</span>
+                                }
+                            </td>
+                            <td>
+                                @if (!item.IsGlobal && _isClinicAdmin)
+                                {
+                                    <button class="opd-btn delete-btn" @onclick="() => _confirmDelete = item">Delete</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<ConfirmDialog Visible="@(_confirmDelete is not null)"
+               Title="Delete list value"
+               IsBusy="_saving"
+               OnConfirm="DeleteAsync"
+               OnCancel="() => _confirmDelete = null">
+    <p>Delete "@_confirmDelete?.Value" from this clinic's list? Records that already use it keep their text.</p>
+</ConfirmDialog>
+
+@code {
+    private List<HistoryLookupItemDto> _all = [];
+    private HistoryItemType _type = HistoryItemType.Diagnosis;
+    private string? _newValue;
+    private bool _loading = true, _saving, _isClinicAdmin;
+    private HistoryLookupItemDto? _confirmDelete;
+
+    private IEnumerable<HistoryLookupItemDto> Current =>
+        _all.Where(i => i.Type == _type).OrderBy(i => i.IsGlobal).ThenBy(i => i.Value, StringComparer.OrdinalIgnoreCase);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _isClinicAdmin = AuthState.IsClinicAdmin(ClinicContext.SelectedApplicationId);
+        var response = await ObstetricClient.GetHistoryLookupItemsAsync();
+        if (response.Success && response.Data is not null) _all = response.Data.ToList();
+        else Toast.ShowError(response.Message ?? "Could not load the clinical lists.");
+        _loading = false;
+    }
+
+    private async Task AddAsync()
+    {
+        var value = _newValue?.Trim();
+        if (string.IsNullOrEmpty(value) || value.Length < 2) return;
+        if (Current.Any(i => string.Equals(i.Value, value, StringComparison.OrdinalIgnoreCase)))
+        {
+            Toast.ShowWarning("That value is already in this list.");
+            return;
+        }
+
+        _saving = true;
+        var response = await ObstetricClient.AddHistoryLookupItemAsync(new AddHistoryLookupItemDto(_type, value));
+        _saving = false;
+
+        if (response.Success && response.Data is not null)
+        {
+            _all.Add(response.Data);
+            _newValue = null;
+            Toast.ShowSuccess("Value added.");
+        }
+        else
+        {
+            Toast.ShowError(response.Message ?? "The value could not be added.");
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_confirmDelete is null) return;
+        var item = _confirmDelete;
+
+        _saving = true;
+        var response = await ObstetricClient.DeleteHistoryLookupItemAsync(item.Id);
+        _saving = false;
+        _confirmDelete = null;
+
+        if (response.Success)
+        {
+            _all.Remove(item);
+            Toast.ShowSuccess("Value deleted.");
+        }
+        else
+        {
+            Toast.ShowError(response.Message ?? "The value could not be deleted.");
+        }
+    }
+}

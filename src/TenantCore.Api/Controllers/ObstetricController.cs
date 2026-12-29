@@ -52,16 +52,32 @@ public class ObstetricController(ISender sender) : ClinicControllerBase
     public async Task<IActionResult> SetEddByUsg(Guid prescriptionId, [FromBody] SetEddByUsgRequest request, CancellationToken ct)
         => Ok(await sender.Send(new SetObstetricEddByUsgCommand(prescriptionId, request, GetApplicationId()), ct));
 
+    // ipd-clinical-flow D4: the master lists also feed the IPD clinical screens, so nurses and
+    // reception (who read/print IPD records) can read them — was RequireClinical.
     [HttpGet("history-lookup")]
-    [Authorize(Policy = AuthPolicies.RequireClinical)]
+    [Authorize(Policy = AuthPolicies.RequireIpdCareTeam)]
     [ProducesResponseType(typeof(IEnumerable<HistoryLookupItemDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetHistoryLookupItems(CancellationToken ct)
         => Ok(await sender.Send(new GetHistoryLookupItemsQuery(GetApplicationId()), ct));
 
+    // ipd-clinical-flow D4: nurses add sisters/drugs/baby-detail values while charting — was
+    // RequireClinical. RequireNursing still includes Doctor, Clinic Admin and Clinic Manager.
     [HttpPost("history-lookup")]
-    [Authorize(Policy = AuthPolicies.RequireClinical)]
+    [Authorize(Policy = AuthPolicies.RequireNursing)]
     [ProducesResponseType(typeof(HistoryLookupItemDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> AddHistoryLookupItem([FromBody] AddHistoryLookupItemDto dto, CancellationToken ct)
         => Ok(await sender.Send(new AddHistoryLookupItemCommand(GetApplicationId(), dto.Type, dto.Value), ct));
+
+    // ipd-clinical-flow D8: delete one of the clinic's OWN master-list values. Global defaults
+    // and other clinics' rows return 404.
+    [HttpDelete("history-lookup/{id:guid}")]
+    [Authorize(Policy = AuthPolicies.RequireClinicAdmin)]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DeleteHistoryLookupItem(Guid id, CancellationToken ct)
+    {
+        await sender.Send(new DeleteHistoryLookupItemCommand(id, GetApplicationId()), ct);
+        return NoContent();
+    }
 }

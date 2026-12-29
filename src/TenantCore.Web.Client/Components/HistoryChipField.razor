@@ -54,7 +54,7 @@
                 <button @onclick="() => SelectExistingAsync(value)"
                         style="padding:3px 10px; border-radius:12px; border:1px dashed #CBD5E1; background:#fff; font-size:11px; cursor:pointer; color:#94A3B8;">+ @value</button>
             }
-            @if (_search.Trim().Length is >= 3 and <= 256 && !HasExactMatch())
+            @if (_search.Trim().Length is >= 2 and <= 256 && !HasExactMatch())
             {
                 <button @onclick="SubmitAsync"
                         style="padding:3px 10px; border-radius:12px; border:1px dashed #7C3AED; background:#fff; font-size:11px; cursor:pointer; color:#7C3AED; font-weight:600;">+ Add "@_search.Trim()"</button>
@@ -162,9 +162,10 @@
 
         // Only new items go through length validation — existing lookup entries were
         // already validated when they were created.
-        if (trimmed.Length < 3 || trimmed.Length > 256)
+        // ipd-clinical-flow D8: minimum lowered 3 → 2 (matches the server) so "Hb", "BP" work.
+        if (trimmed.Length < 2 || trimmed.Length > 256)
         {
-            Toast.ShowError("Item must be between 3 and 256 characters.");
+            Toast.ShowError("Item must be between 2 and 256 characters.");
             return;
         }
 

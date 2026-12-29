@@ -1,0 +1,189 @@
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+@inject IIpdNotesApiClient NotesClient
+@inject IMedicineApiClient MedicineClient
+@inject IObstetricApiClient ObstetricClient
+@inject IToastService Toast
+
+@* ipd-clinical-flow (spec §3, §12 note): the drug chart. Drugs are picked from the clinic's
+   Medicine master first (existing autocomplete); the "Drugs" master list is only the fallback for
+   clinics without medicines set up. Search runs on typing, as on the prescription form. *@
+
+<div class="np-head">
+    <div class="np-title">Drug chart</div>
+    @if (Context.NurseCanWrite)
+    {
+        <button class="opd-btn-primary" @onclick="OpenNew">+ Record drug given</button>
+    }
+</div>
+
+<div class="opd-table-card">
+    <table class="opd-table">
+        <thead><tr><th style="width:150px;">Date &amp; time</th><th>Drug</th><th>Dose</th><th>Route</th><th>Sister</th><th style="width:130px;"></th></tr></thead>
+        <tbody>
+            @if (_loading) { <tr><td colspan="6" class="opd-empty">Loading…</td></tr> }
+            else if (_rows.Count == 0) { <tr><td colspan="6" class="opd-empty">No drugs charted yet.</td></tr> }
+            else
+            {
+                @foreach (var r in _rows.OrderByDescending(x => x.RecordedAt))
+                {
+                    <tr>
+                        <td>@DateTimeHelper.ToLocalString(r.RecordedAt)</td>
+                        <td style="font-weight:600;">@r.DrugName</td>
+                        <td>@r.Dose</td>
+                        <td>@r.Route</td>
+                        <td>@r.SisterName</td>
+                        <td>
+                            @if (Context.NurseCanWrite)
+                            {
+                                <button class="opd-btn" @onclick="() => OpenEdit(r)">Edit</button>
+                                <button class="opd-btn delete-btn" @onclick="() => _confirmDelete = r">Delete</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            }
+        </tbody>
+    </table>
+</div>
+
+<AppModal Visible="_editing" VisibleChanged="v => _editing = v" Title="@(_editId is null ? "Record drug given" : "Edit drug chart entry")" Size="lg">
+    <ChildContent>
+        <div class="np-form">
+            <label><span>Date &amp; time</span><input type="datetime-local" class="opd-search-input" @bind="_recordedLocal" /></label>
+            <label><span>Sister</span>
+                <input class="opd-search-input" maxlength="150" list="dc-sisters" @bind="_sister" />
+                <datalist id="dc-sisters">@foreach (var s in Context.SisterSuggestions()) { <option value="@s"></option> }</datalist>
+            </label>
+            <label class="np-wide"><span>Drug (from the medicine master)</span>
+                <input class="opd-search-input" maxlength="256" list="dc-drugs" placeholder="Type at least 2 letters…"
+                       value="@_drugName" @oninput="OnDrugInputAsync" />
+                <datalist id="dc-drugs">
+                    @foreach (var m in _medicineMatches) { <option value="@m.Name"></option> }
+                    @foreach (var d in FallbackDrugs) { <option value="@d"></option> }
+                </datalist>
+                @if (_medicineId is not null) { <span style="font-size:11px;color:#16A34A;">✓ From the medicine master</span> }
+                else if (_searchFailed) { <span style="font-size:11px;color:#B45309;">Medicine search is unavailable right now. You can still type the drug name and save.</span> }
+            </label>
+            <label><span>Dose</span><input class="opd-search-input" maxlength="100" placeholder="e.g. 1 g" @bind="_dose" /></label>
+            <label><span>Route</span><input class="opd-search-input" maxlength="50" list="dc-routes" @bind="_route" />
+                <datalist id="dc-routes"><option value="IV"></option><option value="IM"></option><option value="Oral"></option><option value="SC"></option><option value="PR"></option></datalist>
+            </label>
+        </div>
+    </ChildContent>
+    <Footer>
+        <button class="opd-btn" @onclick="() => _editing = false">Cancel</button>
+        <button class="opd-btn-primary" disabled="@_saving" @onclick="SaveAsync">@(_saving ? "Saving…" : "Save")</button>
+    </Footer>
+</AppModal>
+
+<ConfirmDialog Visible="@(_confirmDelete is not null)" Title="Delete drug chart entry" IsBusy="_saving"
+               OnConfirm="DeleteAsync" OnCancel="() => _confirmDelete = null">
+    <p>Delete this entry? It is hidden from the chart and prints, but kept in the audit trail.</p>
+</ConfirmDialog>
+
+@code {
+    [Parameter, EditorRequired] public IpdNotesContext Context { get; set; } = default!;
+
+    private List<IpdMedicationChartEntryDto> _rows = [];
+    private List<MedicineDto> _medicineMatches = [];
+    private bool _loading = true, _saving, _editing;
+    // DEF-IPDC-01: a failed master search used to look exactly like "no matches".
+    private bool _searchFailed;
+    private Guid? _editId, _medicineId;
+    private DateTime _recordedLocal;
+    private string? _drugName, _dose, _route, _sister;
+    private IpdMedicationChartEntryDto? _confirmDelete;
+    private CancellationTokenSource? _searchCts;
+
+    private IEnumerable<string> FallbackDrugs => Context.Suggestions(HistoryItemType.Drug)
+        .Where(d => string.IsNullOrWhiteSpace(_drugName) || d.Contains(_drugName, StringComparison.OrdinalIgnoreCase))
+        .Take(8);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await NotesClient.GetMedicationEntriesAsync(Context.IpdRegistrationId);
+        if (response.Success && response.Data is not null) _rows = response.Data.ToList();
+        else Toast.ShowError(response.Message ?? "The drug chart could not be loaded.");
+        _loading = false;
+    }
+
+    // Debounced master search; picking (or typing) a value that matches a master medicine links it.
+    private async Task OnDrugInputAsync(ChangeEventArgs e)
+    {
+        _drugName = e.Value?.ToString();
+        _medicineId = _medicineMatches.FirstOrDefault(m => string.Equals(m.Name, _drugName, StringComparison.OrdinalIgnoreCase))?.Id;
+        if (_medicineId is not null || string.IsNullOrWhiteSpace(_drugName) || _drugName.Trim().Length < 2) return;
+
+        _searchCts?.Cancel();
+        _searchCts = new CancellationTokenSource();
+        var token = _searchCts.Token;
+        try { await Task.Delay(250, token); } catch (TaskCanceledException) { return; }
+
+        var result = await MedicineClient.SearchMedicinesByNameAsync(_drugName.Trim(), 8);
+        if (token.IsCancellationRequested) return;
+        _searchFailed = !result.Success;
+        _medicineMatches = result.Success && result.Data is not null ? result.Data.ToList() : [];
+        _medicineId = _medicineMatches.FirstOrDefault(m => string.Equals(m.Name, _drugName, StringComparison.OrdinalIgnoreCase))?.Id;
+    }
+
+    private void OpenNew()
+    {
+        _editId = null;
+        _medicineId = null;
+        _medicineMatches = [];
+        _searchFailed = false;
+        _recordedLocal = IpdNotesContext.NowLocalForInput();
+        _drugName = _dose = _route = null;
+        _sister = Context.CurrentUserName;
+        _editing = true;
+    }
+
+    private void OpenEdit(IpdMedicationChartEntryDto r)
+    {
+        _editId = r.Id;
+        _medicineId = r.MedicineId;
+        _medicineMatches = [];
+        _searchFailed = false;
+        _recordedLocal = IpdNotesContext.ToLocalInput(r.RecordedAt);
+        (_drugName, _dose, _route, _sister) = (r.DrugName, r.Dose, r.Route, r.SisterName);
+        _editing = true;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_drugName) || string.IsNullOrWhiteSpace(_sister))
+        {
+            Toast.ShowWarning("Drug and sister are required.");
+            return;
+        }
+
+        _saving = true;
+        var request = new SaveIpdMedicationChartEntryRequest(_recordedLocal.ToUniversalTime(), _medicineId, _drugName.Trim(), _dose, _route, _sister.Trim());
+        var response = _editId is { } id
+            ? await NotesClient.UpdateMedicationEntryAsync(Context.IpdRegistrationId, id, request)
+            : await NotesClient.CreateMedicationEntryAsync(Context.IpdRegistrationId, request);
+        _saving = false;
+
+        if (!response.Success || response.Data is null) { Toast.ShowError(response.Message ?? "The entry could not be saved."); return; }
+
+        _rows.RemoveAll(x => x.Id == response.Data.Id);
+        _rows.Add(response.Data);
+        _editing = false;
+        Toast.ShowSuccess("Drug chart updated.");
+        await Context.RememberAsync(ObstetricClient, HistoryItemType.Sister, _sister);
+        if (_medicineId is null) await Context.RememberAsync(ObstetricClient, HistoryItemType.Drug, _drugName);
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_confirmDelete is null) return;
+        var r = _confirmDelete;
+        _saving = true;
+        var response = await NotesClient.DeleteMedicationEntryAsync(Context.IpdRegistrationId, r.Id);
+        _saving = false;
+        _confirmDelete = null;
+        if (response.Success) { _rows.RemoveAll(x => x.Id == r.Id); Toast.ShowSuccess("Entry deleted."); }
+        else Toast.ShowError(response.Message ?? "The entry could not be deleted.");
+    }
+}

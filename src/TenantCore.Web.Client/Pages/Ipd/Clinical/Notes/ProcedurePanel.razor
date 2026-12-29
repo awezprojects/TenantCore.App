@@ -1,0 +1,174 @@
+@using TenantCore.Shared.Enums
+@using TenantCore.Web.Client.Helpers
+@inject IIpdNotesApiClient NotesClient
+@inject IObstetricApiClient ObstetricClient
+@inject IToastService Toast
+
+@* ipd-clinical-flow (spec §3): procedure (OT) records — procedures, surgeons, assistants,
+   anaesthetists (all master lists, D8) and free-text OT notes. Doctor-written. *@
+
+<div class="np-head">
+    <div class="np-title">Procedures</div>
+    @if (Context.DoctorCanWrite)
+    {
+        <button class="opd-btn-primary" @onclick="OpenNew">+ Add procedure</button>
+    }
+</div>
+
+@if (_loading)
+{
+    <div class="opd-empty" style="padding:20px 0;">Loading…</div>
+}
+else if (_rows.Count == 0)
+{
+    <div class="opd-empty" style="padding:20px 0;">No procedures recorded.</div>
+}
+else
+{
+    @foreach (var r in _rows.OrderByDescending(x => x.RecordedAt))
+    {
+        <div class="pn-card" style="background:#fff;border:1px solid #E2E8F0;border-radius:12px;padding:12px 14px;margin-bottom:10px;font-size:13px;">
+            <div style="display:flex;justify-content:space-between;gap:10px;">
+                <div><b>@DateTimeHelper.ToLocalString(r.RecordedAt)</b> <span style="color:#94A3B8;font-size:11px;">· entered by @r.RecordedByName</span></div>
+                @if (Context.DoctorCanWrite)
+                {
+                    <div style="display:flex;gap:6px;">
+                        <button class="opd-btn" @onclick="() => OpenEdit(r)">Edit</button>
+                        <button class="opd-btn delete-btn" @onclick="() => _confirmDelete = r">Delete</button>
+                    </div>
+                }
+            </div>
+            @foreach (var section in Sections)
+            {
+                var values = r.Items.Where(i => i.Section == section).OrderBy(i => i.SortOrder).Select(i => i.Value).ToList();
+                @if (values.Count > 0)
+                {
+                    <div><b>@HistoryItemTypeLabels.Label(section):</b> @string.Join(", ", values)</div>
+                }
+            }
+            @if (!string.IsNullOrWhiteSpace(r.Notes))
+            {
+                <div style="white-space:pre-wrap;margin-top:4px;color:#334155;">@r.Notes</div>
+            }
+        </div>
+    }
+}
+
+<AppModal Visible="_editing" VisibleChanged="v => _editing = v" Title="@(_editId is null ? "Add procedure" : "Edit procedure")" Size="xl">
+    <ChildContent>
+        <div class="np-form" style="margin-bottom:12px;">
+            <label><span>Date &amp; time</span><input type="datetime-local" class="opd-search-input" @bind="_recordedLocal" /></label>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:14px;">
+            @foreach (var section in Sections)
+            {
+                <div>
+                    <HistoryChipField Icon="" Label="@HistoryItemTypeLabels.Label(section)" Type="section" SelectedItems="_items[section]"
+                                      LookupItems="Context.Lookups" OnItemCreated="OnLookupCreated" />
+                </div>
+            }
+        </div>
+        <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#475569;font-weight:600;margin-top:12px;">
+            <span>OT notes</span>
+            <textarea class="opd-search-input" style="min-height:100px;resize:vertical;" maxlength="4000" @bind="_notes"></textarea>
+        </label>
+    </ChildContent>
+    <Footer>
+        <button class="opd-btn" @onclick="() => _editing = false">Cancel</button>
+        <button class="opd-btn-primary" disabled="@_saving" @onclick="SaveAsync">@(_saving ? "Saving…" : "Save")</button>
+    </Footer>
+</AppModal>
+
+<ConfirmDialog Visible="@(_confirmDelete is not null)" Title="Delete procedure record" IsBusy="_saving"
+               OnConfirm="DeleteAsync" OnCancel="() => _confirmDelete = null">
+    <p>Delete this procedure record? It is hidden from the record and prints, but kept in the audit trail.</p>
+</ConfirmDialog>
+
+@code {
+    [Parameter, EditorRequired] public IpdNotesContext Context { get; set; } = default!;
+
+    private static readonly HistoryItemType[] Sections =
+        [HistoryItemType.ProcedureDone, HistoryItemType.Surgeon, HistoryItemType.Assistant, HistoryItemType.Anaesthetist];
+
+    private List<IpdProcedureRecordDto> _rows = [];
+    private readonly Dictionary<HistoryItemType, List<string>> _items = Sections.ToDictionary(s => s, _ => new List<string>());
+    private readonly List<HistoryLookupItemDto> _pendingLookups = [];
+    private bool _loading = true, _saving, _editing;
+    private Guid? _editId;
+    private DateTime _recordedLocal;
+    private string? _notes;
+    private IpdProcedureRecordDto? _confirmDelete;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var response = await NotesClient.GetProceduresAsync(Context.IpdRegistrationId);
+        if (response.Success && response.Data is not null) _rows = response.Data.ToList();
+        else Toast.ShowError(response.Message ?? "Procedures could not be loaded.");
+        _loading = false;
+    }
+
+    private void OpenNew()
+    {
+        _editId = null;
+        _recordedLocal = IpdNotesContext.NowLocalForInput();
+        _notes = null;
+        foreach (var list in _items.Values) list.Clear();
+        _editing = true;
+    }
+
+    private void OpenEdit(IpdProcedureRecordDto r)
+    {
+        _editId = r.Id;
+        _recordedLocal = IpdNotesContext.ToLocalInput(r.RecordedAt);
+        _notes = r.Notes;
+        foreach (var section in Sections)
+            _items[section] = r.Items.Where(i => i.Section == section).OrderBy(i => i.SortOrder).Select(i => i.Value).ToList();
+        _editing = true;
+    }
+
+    private void OnLookupCreated(HistoryLookupItemDto pending)
+    {
+        Context.Lookups.Add(pending);
+        _pendingLookups.Add(pending);
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_items[HistoryItemType.ProcedureDone].Count == 0) { Toast.ShowWarning("Add at least one procedure."); return; }
+
+        _saving = true;
+        var request = new SaveIpdProcedureRecordRequest(_recordedLocal.ToUniversalTime(), _notes,
+            _items.SelectMany(kv => kv.Value.Select(v => new SaveIpdNoteItem(kv.Key, v))).ToList());
+        var response = _editId is { } id
+            ? await NotesClient.UpdateProcedureAsync(Context.IpdRegistrationId, id, request)
+            : await NotesClient.CreateProcedureAsync(Context.IpdRegistrationId, request);
+        _saving = false;
+
+        if (!response.Success || response.Data is null) { Toast.ShowError(response.Message ?? "The procedure could not be saved."); return; }
+
+        _rows.RemoveAll(x => x.Id == response.Data.Id);
+        _rows.Add(response.Data);
+        _editing = false;
+        Toast.ShowSuccess("Procedure saved.");
+
+        // Typed values still selected are added to the clinic's master lists (best effort).
+        foreach (var pending in _pendingLookups.ToList())
+        {
+            if (!_items.TryGetValue(pending.Type, out var selected) || !selected.Contains(pending.Value, StringComparer.OrdinalIgnoreCase)) continue;
+            var r = await ObstetricClient.AddHistoryLookupItemAsync(new AddHistoryLookupItemDto(pending.Type, pending.Value));
+            if (r.Success) _pendingLookups.Remove(pending);
+        }
+    }
+
+    private async Task DeleteAsync()
+    {
+        if (_confirmDelete is null) return;
+        var r = _confirmDelete;
+        _saving = true;
+        var response = await NotesClient.DeleteProcedureAsync(Context.IpdRegistrationId, r.Id);
+        _saving = false;
+        _confirmDelete = null;
+        if (response.Success) { _rows.RemoveAll(x => x.Id == r.Id); Toast.ShowSuccess("Procedure deleted."); }
+        else Toast.ShowError(response.Message ?? "The procedure could not be deleted.");
+    }
+}

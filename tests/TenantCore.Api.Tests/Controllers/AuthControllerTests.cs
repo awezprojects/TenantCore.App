@@ -45,7 +45,7 @@ public class AuthControllerTests
 
         _httpClientFactory.Setup(f => f.CreateClient("AuthApi")).Returns(httpClient);
 
-        var controller = new AuthController(_httpClientFactory.Object);
+        var controller = new AuthController(_httpClientFactory.Object, Microsoft.Extensions.Options.Options.Create(new TenantCore.Infrastructure.ExternalServices.AuthInternalApiOptions()));
         controller.ControllerContext = new ControllerContext
         {
             HttpContext = new DefaultHttpContext()

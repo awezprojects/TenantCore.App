@@ -1,6 +1,6 @@
 # TenantCore.App — Current State Snapshot
 
-**Last verified:** 2026-11-12 (ipd-billing-deposit-completion fully executed — Phase 0 bed-shift/status fix, Phase 1 deposits/discount, Phase 2 particulars/billing engine/Provisional+Final Bill, Phase 3 reports)
+**Last verified:** 2026-11-21. ipd-clinical-flow is fully executed (phases 1a, 1b, 2, 3a, 3b), adding 16 DbSets. Every new table carries `ApplicationId` (D12). Before that: 2026-11-12, ipd-billing-deposit-completion.
 **Verified against:**
 - `src/TenantCore.Infrastructure/Persistence/ClinicDbContext.cs`
 - `src/TenantCore.Infrastructure/DependencyInjection.cs`
@@ -72,8 +72,36 @@
 | ClinicWalletTransactions | ClinicWalletTransaction | Yes |
 | ClinicUsageRates | ClinicUsageRate | Yes |
 | ClinicUsageRecords | ClinicUsageRecord | Yes |
+| IpdClinicalRecords | IpdClinicalRecord | Yes (1:1 with IpdRegistration, unique IpdRegistrationId) |
+| IpdClinicalRecordItems | IpdClinicalRecordItem | Yes (D12: own ApplicationId, copied from the record) |
+| IpdClinicalRecordAddenda | IpdClinicalRecordAddendum | Yes |
+| IpdClinicalNotes | IpdClinicalNote | Yes |
+| IpdClinicalNoteItems | IpdClinicalNoteItem | Yes (D12) |
+| IpdNursingNotes | IpdNursingNote | Yes |
+| IpdTemperatureEntries | IpdTemperatureEntry | Yes |
+| IpdMonitoringEntries | IpdMonitoringEntry | Yes |
+| IpdBabyRecords | IpdBabyRecord | Yes (unique filtered (ApplicationId, CertificateNumber)) |
+| ClinicDocumentNumberCounters | ClinicDocumentNumberCounter | Yes (unique (ApplicationId, DocumentType, Year)) |
+| IpdPvExaminations | IpdPvExamination | Yes |
+| IpdMedicationChartEntries | IpdMedicationChartEntry | Yes |
+| IpdLabResults | IpdLabResult | Yes (one row per value, grouped by ResultSetId) |
+| IpdProcedureRecords | IpdProcedureRecord | Yes |
+| IpdProcedureRecordItems | IpdProcedureRecordItem | Yes (D12) |
+| IpdDocuments | IpdDocument | Yes (blob path only, never a SAS URL) |
 
-**Total DbSets: 55**
+**Total DbSets: 71**
+
+**IPD clinical flow (ipd-clinical-flow, 2026-11-21).** Read this before touching any IPD clinical table.
+
+- **Tenancy:** every table above has a non-null `ApplicationId`, child rows included (D12), as the leading index column.
+- **Repeatable entries** (notes, charts, drug chart, lab values, procedures, documents):
+  - They inherit the unmapped `IpdEntryBase`.
+  - Every delete is a **soft delete** (`IsDeleted`); repositories exclude deleted rows explicitly.
+- **Edit window:** enforced only by `IIpdClinicalWriteGuard`.
+  - Cancelled admission: 409.
+  - Notes and babies after the record is finalized: 409.
+  - Documents: still allowed after finalize.
+- **ClinicFeatureFlags** gained `DischargePackDefaultSections` (`DischargePackSections` flags). There is no model default, on purpose: existing rows got 15 from the migration, and new rows get it from the entity initializer.
 
 **IpdPayment is the 1:1 billing record per IpdRegistration** (auto-created at admission when billing is enabled, mirroring OpdPayment): `InitialFee`/`RoomChargesTotal`/`ParticularsTotal`/`TotalAmount`/`Discount`/`FinalAmount`/`TotalDeposited`/`BalanceDue` plus `FinalizedAt` (locked at discharge), reused `PaymentStatus`/`RefundStatus` enums for settlement/refund. `RoomChargesTotal` is only meaningful once `FinalizedAt` is set — the live pre-discharge number always comes from `IIpdBillCalculator` via `GetIpdProvisionalBillQuery`, never from this entity directly. `IpdDeposit` is an append-only ledger (any amount, any time, while Admitted); `IpdParticular` mirrors `OpdParticular` minus per-item collection tracking (IPD settles once, at discharge).
 
@@ -151,6 +179,13 @@
 | IClinicWalletTransactionRepository | ClinicWalletTransactionRepository |
 | IClinicUsageRateRepository | ClinicUsageRateRepository |
 | IClinicUsageRecordRepository | ClinicUsageRecordRepository |
+| IIpdClinicalRecordRepository | IpdClinicalRecordRepository (overrides SaveChanges: DbUpdateConcurrencyException → 409, D10) |
+| IIpdEntryRepository&lt;&gt; (open generic) | IpdEntryRepository&lt;&gt; — the first open-generic registration in this repo (D2) |
+| IIpdEntryRepository&lt;IpdClinicalNote&gt; | IpdClinicalNoteRepository (closed override: includes items) |
+| IIpdEntryRepository&lt;IpdProcedureRecord&gt; | IpdProcedureRecordRepository (closed override: includes items) |
+| IIpdLabResultRepository + IIpdEntryRepository&lt;IpdLabResult&gt; | IpdLabResultRepository (one scoped instance behind both) |
+| IIpdBabyRecordRepository | IpdBabyRecordRepository (overrides SaveChanges: concurrency → 409) |
+| IClinicDocumentNumberCounterRepository | ClinicDocumentNumberCounterRepository (staged, never saves) |
 
 **Background services:** `MedicineCacheWarmupService` (`TenantCore.Infrastructure.Caching`) — hosted service, refreshes the three medicine-related caches on startup and every 30 minutes.
 
@@ -181,6 +216,8 @@
 |-----------|---------------|
 | IWorkflowEnqueuer | WorkflowEnqueuer |
 | IOnboardingSelfHealer | OnboardingSelfHealer |
+| IIpdClinicalWriteGuard | IpdClinicalWriteGuard (ipd-clinical-flow D6: the single IPD clinical edit-window rule) |
+| IClinicStaffNameResolver | ClinicStaffNameResolver (D13: author name from the Auth staff directory, one roster fetch per request, falls back to "Clinic staff") |
 | IClinicPlanCatalog | ClinicPlanCatalog (the single source of truth for which plans a clinic may see and at what price — public catalogue + its own `ClinicPlanOffer`s, or offers only when `ClinicAccount.RestrictToOfferedPlans`. Used by the plan list, the renewal link and the admin price comparison; see `plan/clinic-subscription-admin-controls/PLAN.md`) |
 
 **New feature area:** `Features/PlatformAdmin/` — 13 internal commands the TenantCore.Admin portal calls (suspend/reactivate a clinic, grant a plan, send a plan payment link, cancel an upcoming term, cancel an open link, plan visibility, plan offers, plan CRUD + **DeleteSubscriptionPlan** added by subscription-billing-activation). Every one is `IBusinessAction` + `IActionLogContext` and carries `AdminUserId`/`AdminEmail`; `ApplicationId` always comes from the route, never a body.

@@ -1,0 +1,96 @@
+@using TenantCore.Shared.Enums
+@inject IIpdClinicalApiClient IpdClinicalClient
+@inject IJSRuntime JS
+@inject IToastService Toast
+
+@* ipd-clinical-flow (spec §4 "all reports" print, Q1): choose what goes into the discharge pack
+   (the clinic's default is pre-ticked) and an optional date range, then print. A Clinic Admin
+   can save the current ticks as the clinic default. *@
+
+<div class="cr-card" style="background:#fff;border:1px solid #E2E8F0;border-radius:12px;padding:16px;max-width:820px;">
+    <div style="font-weight:800;font-size:14px;margin-bottom:12px;">Discharge pack</div>
+
+    @if (!_loaded)
+    {
+        <div style="color:#64748B;font-size:13px;">Loading the clinic's defaults…</div>
+    }
+    else
+    {
+        <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:8px 16px;margin-bottom:14px;">
+            @foreach (var (section, label) in Options)
+            {
+                <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
+                    <input type="checkbox" checked="@_sections.HasFlag(section)" @onchange="e => Toggle(section, e.Value is true)" /> @label
+                </label>
+            }
+        </div>
+
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px;font-size:13px;">
+            <span>Notes and charts from</span>
+            <input type="date" class="opd-search-input" style="max-width:160px;" @bind="_from" />
+            <span>to</span>
+            <input type="date" class="opd-search-input" style="max-width:160px;" @bind="_to" />
+            <span style="color:#64748B;">(leave empty for the whole stay)</span>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="opd-btn-primary" disabled="@(_sections == DischargePackSections.None)" @onclick="PrintAsync">🖨️ Print discharge pack</button>
+            @if (IsClinicAdmin)
+            {
+                <button class="opd-btn" disabled="@_saving" @onclick="SaveDefaultsAsync">Save ticks as clinic default</button>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Guid IpdRegistrationId { get; set; }
+    [Parameter] public bool IsClinicAdmin { get; set; }
+
+    private static readonly (DischargePackSections Section, string Label)[] Options =
+    [
+        (DischargePackSections.Card, "Discharge card"),
+        (DischargePackSections.ClinicalNotes, "Doctor's progress notes"),
+        (DischargePackSections.Investigations, "Investigation values"),
+        (DischargePackSections.Procedures, "Procedure record"),
+        (DischargePackSections.PvNotes, "PV notes"),
+        (DischargePackSections.NursingNotes, "Nurse notes"),
+        (DischargePackSections.TemperatureChart, "Temperature chart"),
+        (DischargePackSections.MonitoringChart, "Monitoring chart"),
+        (DischargePackSections.DrugChart, "Drug chart")
+    ];
+
+    private DischargePackSections _sections = DischargePackSections.Default;
+    private DateTime? _from, _to;
+    private bool _loaded, _saving;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var defaults = await IpdClinicalClient.GetDischargePackDefaultsAsync();
+        if (defaults.Success && defaults.Data is not null) _sections = defaults.Data.Sections;
+        _loaded = true;
+    }
+
+    private void Toggle(DischargePackSections section, bool on) =>
+        _sections = on ? _sections | section : _sections & ~section;
+
+    private async Task PrintAsync()
+    {
+        if (_from is not null && _to is not null && _to < _from) { Toast.ShowWarning("The end date must be on or after the start date."); return; }
+
+        var url = $"/ipd/discharge-pack-print?id={IpdRegistrationId}&sections={(int)_sections}"
+            + (_from is null ? "" : $"&from={_from:yyyy-MM-dd}")
+            + (_to is null ? "" : $"&to={_to:yyyy-MM-dd}");
+        try { await JS.InvokeVoidAsync("window.open", url, "_blank"); }
+        catch (JSException) { Toast.ShowError("The print window was blocked — allow pop-ups for this site."); }
+    }
+
+    private async Task SaveDefaultsAsync()
+    {
+        _saving = true;
+        var response = await IpdClinicalClient.UpdateDischargePackDefaultsAsync(_sections);
+        _saving = false;
+        if (response.Success) Toast.ShowSuccess("Clinic default saved.");
+        else Toast.ShowError(response.Message ?? "The default could not be saved.");
+    }
+}
