@@ -39,6 +39,13 @@ internal sealed class IpdBabyRecordConfiguration : IEntityTypeConfiguration<IpdB
         builder.HasIndex(b => new { b.ApplicationId, b.CertificateNumber })
             .IsUnique()
             .HasFilter("[CertificateNumber] IS NOT NULL");
+        // A live baby's number is unique within its admission — the backstop for two simultaneous
+        // "add baby" saves that both read the same list and pick the same lowest free number. The
+        // loser's DbUpdateException (2601) becomes a 409 in ExceptionHandlingMiddleware. Deleted
+        // rows are excluded so a deleted baby's number can be reused.
+        builder.HasIndex(b => new { b.ApplicationId, b.IpdRegistrationId, b.BabyOrder })
+            .IsUnique()
+            .HasFilter("[IsDeleted] = 0");
 
         builder.HasOne<IpdRegistration>()
             .WithMany()
